@@ -13,7 +13,6 @@ public sealed class AssetIndex
 	public sealed record Entry( string Name, string Kind, string Hash, string[] Dependencies, long Key )
 	{
 		public string DataPath => $"dat/{Hash[..2]}/{Hash}";
-		public bool IsBundle => !Name.Contains( '.' );
 	}
 
 	static readonly byte[] DbBaseKey = [0xF1, 0x70, 0xCE, 0xA4, 0xDF, 0xCE, 0xA3, 0xE1, 0xA5, 0xD8, 0xC7, 0x0B, 0xD1];

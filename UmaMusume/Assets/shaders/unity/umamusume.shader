@@ -115,16 +115,59 @@ float3 ApplyFog( PixelInput i, float3 color )
 	return Fog::Apply( i.vPositionWithOffsetWs + g_vHighPrecisionLightingOffsetWs.xyz, i.vPositionSs.xy, color );
 }
 
+// Projected decals (blood, bullet holes) over this spot. Each blends the colour under it either towards its own or by
+// multiplying it, so together they scale and offset every channel: colour * Scale + Offset. Resolving them over black and
+// over white finds both, which then apply to the lit colour and to the painted shadow colour alike.
+struct DecalLayer
+{
+	float3 Scale;
+	float3 Offset;
+	float3 Normal;
+};
+
+DecalLayer GatherDecals( PixelInput i, float3 normal )
+{
+	DecalLayer layer;
+	layer.Scale = 1;
+	layer.Offset = 0;
+	layer.Normal = normal;
+	#if !S_MODE_DEPTH
+		Material m = Material::Init( i.vPositionWithOffsetWs, i.vPositionSs );
+		m.Normal = normal;
+		m.GeometricNormal = normal;
+		m.Albedo = 0;
+		Decals::Apply( m.WorldPosition, m );
+		layer.Offset = m.Albedo;
+		layer.Normal = m.Normal;
+		m.Albedo = 1;
+		m.Normal = normal;
+		Decals::Apply( m.WorldPosition, m );
+		layer.Scale = m.Albedo - layer.Offset;
+	#endif
+	return layer;
+}
+
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	float2 uvMain = i.vTextureCoords.xy;
 	float3 albedo = g_tColor.Sample( g_sColor, uvMain ).rgb * g_vColorTint;
 	float3 normal = normalize( i.vNormalWs );
+	// The blush is a translucent tint over the face, which takes the decals itself.
+	DecalLayer decalLayer;
+	decalLayer.Scale = 1;
+	decalLayer.Offset = 0;
+	decalLayer.Normal = normal;
+	#if !S_BLUSH
+		decalLayer = GatherDecals( i, normal );
+	#endif
+	albedo = albedo * decalLayer.Scale + decalLayer.Offset;
+	normal = decalLayer.Normal;
 	#if S_TOON
 		// The mask's red channel biases each spot towards light or shadow, as in the game.
 		float mask = g_tShadowMask.Sample( g_sColor, uvMain ).r;
 		ToonLight light = GatherLight( i, normal, mask, g_flToonStep, max( g_flToonFeather, 0.02 ) );
 		float3 shadow = g_tToon.Sample( g_sColor, uvMain ).rgb * g_vColorTint;
+		shadow = shadow * decalLayer.Scale + decalLayer.Offset;
 		return float4( ApplyFog( i, albedo * light.Lit + shadow * light.Shade ), 1 );
 	#else
 		// Eyes, brows and blush take the light softly, with no hard terminator across them.

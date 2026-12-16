@@ -2,11 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-
 namespace UmaUnity.UmaMusume;
 
 using Matrix4x4 = System.Numerics.Matrix4x4;
-using Quaternion = System.Numerics.Quaternion;
 using Vector2 = System.Numerics.Vector2;
 using Vector3 = System.Numerics.Vector3;
 using Vector4 = System.Numerics.Vector4;
@@ -21,6 +19,8 @@ internal sealed class CharacterAssembler
 	public sealed class Bone
 	{
 		public string Name;
+		/// <summary>The path below the prefab's root, as animation clips name transforms: "Position/Hip".</summary>
+		public string Path;
 		public int Parent = -1;
 		public Matrix4x4 Local;
 		public Matrix4x4 World;
@@ -88,6 +88,7 @@ internal sealed class CharacterAssembler
 			Bones.Add( new Bone
 			{
 				Name = name,
+				Path = parent < 0 ? "" : Bones[parent].Path.Length == 0 ? name : $"{Bones[parent].Path}/{name}",
 				Parent = parent,
 				Local = local,
 				World = parent >= 0 ? local * Bones[parent].World : local,
@@ -99,6 +100,9 @@ internal sealed class CharacterAssembler
 		foreach ( var child in node.Children )
 			if ( child.Object.File == node.Object.File ) AddNode( child, index );
 	}
+
+	/// <summary>A bone's index by its Unity name, or -1.</summary>
+	public int FindBone( string name ) => boneByName.TryGetValue( name, out var index ) ? index : -1;
 
 	/// <summary>The bone of a transform, or of another component on the same game object.</summary>
 	int BoneOf( ObjectRef component ) =>
@@ -178,7 +182,7 @@ internal sealed class CharacterAssembler
 	}
 
 	/// <summary>The mesh of the filter beside a renderer.</summary>
-	static ObjectRef MeshOf( RendererData renderer )
+	internal static ObjectRef MeshOf( RendererData renderer )
 	{
 		var node = new SceneNode( renderer.Self.Open().Reference() );
 		var filter = node.Component( ClassId.MeshFilter );
@@ -242,8 +246,7 @@ internal sealed class CharacterAssembler
 			bone = Bones[bone].Parent;
 		}
 	}
-
-	static MaterialRef ReadMaterial( ObjectRef material )
+	internal static MaterialRef ReadMaterial( ObjectRef material )
 	{
 		var data = new MaterialData( material.Open() );
 		var textures = new Dictionary<string, ObjectRef>();
@@ -256,4 +259,5 @@ internal sealed class CharacterAssembler
 		var colors = data.Colors.ToDictionary( c => c.Key, c => new Vector4( c.Value.r, c.Value.g, c.Value.b, c.Value.a ) );
 		return new MaterialRef( material.Name, textures, tiling, data.Floats, colors );
 	}
+
 }
