@@ -14,15 +14,31 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 
 	readonly Dictionary<string, CharacterAssembler.MaterialRef> materials = new( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>The bones the model was built from, for baking clips; set once the model has loaded.</summary>
+	internal CharacterRig Rig { get; private set; }
+
+	/// <summary>How fast each baked locomotion clip moves, in inches per second, by clip name.</summary>
+	internal Dictionary<string, float> GroundSpeeds { get; } = new( StringComparer.OrdinalIgnoreCase );
+
 	/// <summary>Unity (x right, y up, z forward) to s&amp;box (x forward, y left, z up). A reflection, as the handedness differs.</summary>
 	static Vector3 Convert( N.Vector3 v ) => new( v.Z, -v.X, v.Y );
+
+	/// <summary>A Unity world matrix as an s&amp;box bone: its position, and a rotation built from its Z and Y axes.</summary>
+	internal static Transform ConvertBone( N.Matrix4x4 world )
+	{
+		var axisY = Convert( N.Vector3.Normalize( new N.Vector3( world.M21, world.M22, world.M23 ) ) );
+		var axisZ = Convert( N.Vector3.Normalize( new N.Vector3( world.M31, world.M32, world.M33 ) ) );
+		return new Transform( Convert( world.Translation ) * Scale, Rotation.LookAt( axisZ, axisY ) );
+	}
 
 	protected override object Load()
 	{
 		var mount = Host;
 		var assembler = new CharacterAssembler( mount.Data );
 		if ( !assembler.AddPrefab( Mount.BodyBundle( id, costume ) ) ) return null;
-		if ( mount.HeadBundle( id, costume ) is { } head ) assembler.AddPrefab( head );
+		var head = mount.HeadBundle( id, costume );
+		if ( head is not null ) assembler.AddPrefab( head );
+		var face = head is null ? null : FaceRig.Read( mount.Data, head );
 		var tailTexture = AddTail( mount, assembler );
 
 		var builder = Model.Builder.WithName( Path );
@@ -30,6 +46,9 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		// Only bones that skin something, and their ancestors, so that blend indices fit in a byte.
 		var remap = new int[assembler.Bones.Count];
 		var poses = new Dictionary<string, Transform>();
+		var bindPose = new List<Transform>();
+		var boneNames = new List<string>();
+		var eyes = new List<Vector3>();
 		int boneCount = 0;
 		for ( int i = 0; i < assembler.Bones.Count; i++ )
 		{
@@ -38,22 +57,41 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 			if ( !bone.Used ) continue;
 			if ( boneCount >= 256 ) throw new InvalidDataException( "Too many bones" );
 			remap[i] = boneCount++;
-			var world = bone.World;
-			var axisY = Convert( N.Vector3.Normalize( new N.Vector3( world.M21, world.M22, world.M23 ) ) );
-			var axisZ = Convert( N.Vector3.Normalize( new N.Vector3( world.M31, world.M32, world.M33 ) ) );
-			var position = Convert( world.Translation ) * Scale;
-			var rotation = Rotation.LookAt( axisZ, axisY );
-			builder.AddBone( bone.Name, position, rotation, bone.Parent >= 0 ? assembler.Bones[bone.Parent].Name : null );
-			poses.TryAdd( bone.Name, new Transform( position, rotation ) );
+			var converted = ConvertBone( bone.World );
+			var position = converted.Position;
+			var rotation = converted.Rotation;
+			var name = BoneNames.ToSbox( bone.Name );
+			if ( name is "eye_L" or "eye_R" )
+			{
+				eyes.Add( position );
+				if ( EyePivot( face, assembler, bone ) is { } pivot ) position = pivot;
+			}
+			builder.AddBone( name, position, rotation, bone.Parent >= 0 ? BoneNames.ToSbox( assembler.Bones[bone.Parent].Name ) : null );
+			var pose = new Transform( position, rotation );
+			poses.TryAdd( name, pose );
+			bindPose.Add( pose );
+			boneNames.Add( name );
 		}
+		Rig = new CharacterRig( assembler, remap, bindPose, boneNames );
 		Ragdoll.Build( builder, poses );
+
+		// Between the eyes, looking forward: where cameras and the face poser's portrait aim.
+		if ( eyes.Count == 2 && poses.TryGetValue( "head", out var headPose ) )
+		{
+			var between = (eyes[0] + eyes[1]) / 2;
+			builder.AddAttachment( "eyes", headPose.PointToLocal( between ), headPose.Rotation.Inverse, "head" );
+			builder.WithEyePosition( between );
+		}
+
+		var morphs = face?.BakeAll( assembler ) ?? [];
 
 		var bounds = new BBox();
 		bool first = true;
 		Span<byte> bones = stackalloc byte[4];
 		Span<int> weights = stackalloc int[4];
-		foreach ( var part in assembler.Parts )
+		for ( int p = 0; p < assembler.Parts.Count; p++ )
 		{
+			var part = assembler.Parts[p];
 			var vertices = new Vertex[part.Positions.Length];
 			for ( int v = 0; v < vertices.Length; v++ )
 			{
@@ -88,6 +126,8 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 				var material = section.Material;
 				// Tears only show while a facial expression animates them in.
 				if ( material.Name.EndsWith( "_tear", StringComparison.OrdinalIgnoreCase ) ) continue;
+				// So do the gloom lines drawn down the cheeks (M_Line00), which share the face's texture.
+				if ( part.Name.StartsWith( "M_Line", StringComparison.Ordinal ) ) continue;
 				if ( part.Name.StartsWith( "M_Tail", StringComparison.Ordinal ) && !tailTexture.IsNull && !material.Textures.ContainsKey( "_MainTex" ) )
 					material.Textures["_MainTex"] = tailTexture;
 				materials[material.Name] = material;
@@ -115,6 +155,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 
 				var mesh = new Mesh( Material.Load( $"{Path}/{material.Name}.vmat" ) );
 				mesh.CreateVertexBuffer<Vertex>( sectionVertices.Length, sectionVertices );
+				AddMorphs( mesh, morphs, p, section.Indices, sectionVertices.Length );
 				mesh.CreateIndexBuffer( indices.Length, indices );
 				mesh.Bounds = BBox.FromPoints( section.Indices.Select( i => sectionVertices[i].position ) );
 				builder.AddMesh( mesh );
@@ -122,6 +163,32 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		}
 
 		return builder.Create();
+	}
+
+	/// <summary>
+	/// Where an eye bone turns from. The game moves the eyes sideways across the face to look around; turned about this
+	/// point, 2-3 cm behind the eye, they make the same move, so tools that turn eye bones aim them as the game does.
+	/// </summary>
+	static Vector3? EyePivot( FaceRig face, CharacterAssembler assembler, CharacterAssembler.Bone eye )
+	{
+		if ( face?.EyeSideways( eye.Name.EndsWith( "_L" ), eye.Name ) is not { } move || eye.Parent < 0 ) return null;
+		var moveWorld = N.Vector3.TransformNormal( move, assembler.Bones[eye.Parent].World );
+		return FaceRig.EyePivot( eye.World.Translation, moveWorld ) is { } pivot ? Convert( pivot ) * Scale : null;
+	}
+
+	/// <summary>Adds the facial morphs that move any of a section's vertices.</summary>
+	static void AddMorphs( Mesh mesh, List<(string Name, FaceRig.Delta[][] Parts)> morphs, int part, int[] indices, int vertexCount )
+	{
+		if ( morphs.Count == 0 ) return;
+		var used = new bool[vertexCount];
+		foreach ( var i in indices ) used[i] = true;
+		var deltas = new Dictionary<string, MorphDelta[]>();
+		foreach ( var (name, parts) in morphs )
+		{
+			var moved = parts[part].Where( d => used[d.Vertex] ).Select( d => new MorphDelta( d.Vertex, Convert( d.Position ) * Scale, Convert( d.Normal ) ) ).ToArray();
+			if ( moved.Length > 0 ) deltas[name] = moved;
+		}
+		foreach ( var (name, moved) in deltas ) mesh.AddMorph( name, moved );
 	}
 
 	/// <summary>Adds the character's tail and finds its texture, which the game assigns separately per character.</summary>
@@ -135,11 +202,68 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 			.FirstOrDefault( texture => !texture.IsNull );
 	}
 
+	/// <summary>
+	/// The game's motion a clip below the model is baked from: the character's own idle where it has one, and the
+	/// walk and run every character shares.
+	/// </summary>
+	string MotionBundle( string clip )
+	{
+		var candidates = clip.ToLowerInvariant() switch
+		{
+			"idle" => new[] { $"3d/motion/event/body/chara/chr{id}_00/anm_eve_chr{id}_00_idle01_loop", "3d/motion/event/body/type00/anm_eve_type00_homestand01_loop" },
+			"walk" => ["3d/motion/event/body/type00/anm_eve_type00_walk01_loop"],
+			"run" => ["3d/motion/event/body/type00/anm_eve_type00_run01_loop"],
+			_ => [],
+		};
+		return candidates.FirstOrDefault( Host.IsAvailable );
+	}
+
+	/// <summary>The animation skeleton below the model, the same place other mounts serve one.</summary>
+	public const string SkeletonName = "skeleton.skel";
+
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
+		if ( name.Equals( SkeletonName, StringComparison.OrdinalIgnoreCase ) )
+		{
+			type = ResourceType.AnimationSkeleton;
+			return new CharacterSkeleton();
+		}
+
+		if ( name.Equals( CharacterGraph.FileName, StringComparison.OrdinalIgnoreCase ) )
+		{
+			type = ResourceType.AnimationGraph;
+			return new CharacterGraph();
+		}
+
+		if ( name.EndsWith( ".anim", StringComparison.OrdinalIgnoreCase ) )
+		{
+			type = ResourceType.AnimationClip;
+			return MotionBundle( name[..^5] ) is { } bundle ? new CharacterClip( bundle ) : null;
+		}
+
 		type = ResourceType.Material;
 		if ( !name.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase ) ) return null;
 		return materials.TryGetValue( name[..^5], out var material ) ? new CharacterMaterial( material ) : null;
+	}
+}
+
+/// <summary>
+/// The character's animation skeleton: the model's bones in their rest pose, marked as a character's rather than a prop's,
+/// so graphs and clips can be built for it.
+/// </summary>
+internal sealed class CharacterSkeleton : ResourceLoader<Mount>
+{
+	protected override object Load()
+	{
+		if ( Model.Load( Parent.Path ) is not { IsError: false } model ) return null;
+		var builder = Sandbox.Animation.Skeleton.Builder;
+		builder.IsProp = false;
+		foreach ( var bone in model.Bones.AllBones )
+		{
+			var local = bone.Parent is { } parent ? parent.LocalTransform.ToLocal( bone.LocalTransform ) : bone.LocalTransform;
+			builder.AddBone( bone.Name, local, bone.Parent?.Name );
+		}
+		return builder.Create( Path );
 	}
 }
 
