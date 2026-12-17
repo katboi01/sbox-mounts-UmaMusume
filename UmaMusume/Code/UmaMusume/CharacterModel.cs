@@ -39,7 +39,8 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		var head = mount.HeadBundle( id, costume );
 		if ( head is not null ) assembler.AddPrefab( head );
 		var face = head is null ? null : FaceRig.Read( mount.Data, head );
-		var tailTexture = AddTail( mount, assembler );
+		var tailTexture = AddTail( mount, assembler, out var tail );
+		var springs = SpringRig.Read( mount, SpringRig.Bundles( Mount.BodyBundle( id, costume ), head, tail ) );
 
 		var builder = Model.Builder.WithName( Path );
 
@@ -47,6 +48,8 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		// is fitted to, which a costume may skin nothing to: the Jiangshi's sleeves cover her hands.
 		for ( int i = 0; i < assembler.Bones.Count; i++ )
 			if ( Ragdoll.Required.Contains( BoneNames.ToSbox( assembler.Bones[i].Name ) ) ) assembler.MarkUsed( i );
+		// And those the springs swing or hang colliders from, which a chain's last bone may not skin, as far as the limit allows.
+		SpringRig.MarkUsed( assembler, springs, () => ModelBoneCount( assembler ), 256 );
 		var remap = new int[assembler.Bones.Count];
 		var poses = new Dictionary<string, Transform>();
 		var bindPose = new List<Transform>();
@@ -70,10 +73,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		// for one of the limb's twist bones. The springs of skirts, ribbons and hair and the control bones beside a limb
 		// would be mistaken for those, so they hang from a bone on their parent's joint instead. They still move with the
 		// same bone.
-		var holdsBody = new HashSet<int>();
-		for ( int i = 0; i < assembler.Bones.Count; i++ )
-			if ( assembler.Bones[i] is { Used: true, Parent: >= 0 } bone && Ragdoll.Bodies.Contains( BoneNames.ToSbox( bone.Name ) ) )
-				holdsBody.Add( bone.Parent );
+		var holdsBody = HoldsBody( assembler );
 		var extras = new Dictionary<int, int>();
 
 		for ( int i = 0; i < assembler.Bones.Count; i++ )
@@ -89,7 +89,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 				if ( EyePivot( face, assembler, bone ) is { } pivot ) pose = pose.WithPosition( pivot );
 			}
 			int parent = bone.Parent >= 0 ? remap[bone.Parent] : -1;
-			if ( holdsBody.Contains( bone.Parent ) && (bone.Name.StartsWith( "Sp_", StringComparison.Ordinal ) || bone.Name.EndsWith( "_Ctrl", StringComparison.Ordinal )) )
+			if ( holdsBody.Contains( bone.Parent ) && MovesApart( bone ) )
 			{
 				if ( !extras.TryGetValue( bone.Parent, out var group ) )
 					extras[bone.Parent] = group = AddBone( $"{boneNames[parent]}_extras", bindPose[parent], parent, -1 );
@@ -98,6 +98,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 			remap[i] = AddBone( name, pose, parent, i );
 		}
 		Rig = new CharacterRig( assembler, unityOf, parents, bindPose, boneNames );
+		SpringRig.Register( Path, SpringRig.Build( assembler, springs, remap, parents, bindPose ) );
 		Ragdoll.Build( builder, poses );
 
 		// Between the eyes, looking forward: where cameras and the face poser's portrait aim.
@@ -191,6 +192,35 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		return builder.Create();
 	}
 
+	/// <summary>The bones whose children include one of the ragdoll's bodies.</summary>
+	static HashSet<int> HoldsBody( CharacterAssembler assembler )
+	{
+		var holdsBody = new HashSet<int>();
+		for ( int i = 0; i < assembler.Bones.Count; i++ )
+			if ( assembler.Bones[i] is { Used: true, Parent: >= 0 } bone && Ragdoll.Bodies.Contains( BoneNames.ToSbox( bone.Name ) ) )
+				holdsBody.Add( bone.Parent );
+		return holdsBody;
+	}
+
+	/// <summary>A spring or a control bone, which hangs from a group beside a bone that holds a body.</summary>
+	static bool MovesApart( CharacterAssembler.Bone bone ) =>
+		bone.Name.StartsWith( "Sp_", StringComparison.Ordinal ) || bone.Name.EndsWith( "_Ctrl", StringComparison.Ordinal );
+
+	/// <summary>How many bones the model gets from the bones marked used: those and the groups some of them hang from.</summary>
+	static int ModelBoneCount( CharacterAssembler assembler )
+	{
+		var holdsBody = HoldsBody( assembler );
+		var groups = new HashSet<int>();
+		int count = 0;
+		foreach ( var bone in assembler.Bones )
+		{
+			if ( !bone.Used ) continue;
+			count++;
+			if ( holdsBody.Contains( bone.Parent ) && MovesApart( bone ) ) groups.Add( bone.Parent );
+		}
+		return count + groups.Count;
+	}
+
 	/// <summary>
 	/// Where an eye bone turns from. The game moves the eyes sideways across the face to look around; turned about this
 	/// point, 2-3 cm behind the eye, they make the same move, so tools that turn eye bones aim them as the game does.
@@ -218,11 +248,13 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 	}
 
 	/// <summary>Adds the character's tail and finds its texture, which the game assigns separately per character.</summary>
-	ObjectRef AddTail( Mount mount, CharacterAssembler assembler )
+	ObjectRef AddTail( Mount mount, CharacterAssembler assembler, out string prefab )
 	{
+		prefab = null;
 		if ( !mount.Characters.TryGetValue( id, out var chara ) || chara.TailModel <= 0 ) return default;
 		var name = $"tail{chara.TailModel:0000}_00";
 		if ( !assembler.AddPrefab( $"3d/chara/tail/{name}/pfb_{name}" ) ) return default;
+		prefab = $"3d/chara/tail/{name}/pfb_{name}";
 		return new[] { $"tex_{name}_{id}_diff", $"tex_{name}_0000_diff" }
 			.Select( candidate => mount.Data.All( $"3d/chara/tail/{name}/textures/{candidate}", ClassId.Texture2D ).FirstOrDefault() )
 			.FirstOrDefault( texture => !texture.IsNull );
