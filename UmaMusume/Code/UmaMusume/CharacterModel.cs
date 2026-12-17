@@ -23,6 +23,9 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 	/// <summary>Unity (x right, y up, z forward) to s&amp;box (x forward, y left, z up). A reflection, as the handedness differs.</summary>
 	static Vector3 Convert( N.Vector3 v ) => new( v.Z, -v.X, v.Y );
 
+	/// <inheritdoc cref="Convert"/>
+	internal static Vector3 ConvertDirection( N.Vector3 v ) => Convert( v );
+
 	/// <summary>A Unity world matrix as an s&amp;box bone: its position, and a rotation built from its Z and Y axes.</summary>
 	internal static Transform ConvertBone( N.Matrix4x4 world )
 	{
@@ -98,6 +101,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 			remap[i] = AddBone( name, pose, parent, i );
 		}
 		Rig = new CharacterRig( assembler, unityOf, parents, bindPose, boneNames );
+		EyeRig.Register( Path, EyeRig.Build( face, assembler, remap, parents, bindPose ) );
 		SpringRig.Register( Path, SpringRig.Build( assembler, springs, SpringRig.ReadSkirts( mount, Mount.BodyBundle( id, costume ) ), id, remap, parents, bindPose ) );
 		Ragdoll.Build( builder, poses );
 
@@ -222,8 +226,9 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 	}
 
 	/// <summary>
-	/// Where an eye bone turns from. The game moves the eyes sideways across the face to look around; turned about this
-	/// point, 2-3 cm behind the eye, they make the same move, so tools that turn eye bones aim them as the game does.
+	/// Where an eye bone turns from. The game moves the eyes sideways across the face to look around, which
+	/// <see cref="UmaEyeGaze"/> copies from the bone's turn; turned about this point, 2-3 cm behind the eye, the eyes make
+	/// nearly the same move without it, and tools that aim them from the bone see them from about where they look.
 	/// </summary>
 	static Vector3? EyePivot( FaceRig face, CharacterAssembler assembler, CharacterAssembler.Bone eye )
 	{
