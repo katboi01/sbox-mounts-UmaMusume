@@ -98,7 +98,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 			remap[i] = AddBone( name, pose, parent, i );
 		}
 		Rig = new CharacterRig( assembler, unityOf, parents, bindPose, boneNames );
-		SpringRig.Register( Path, SpringRig.Build( assembler, springs, remap, parents, bindPose ) );
+		SpringRig.Register( Path, SpringRig.Build( assembler, springs, SpringRig.ReadSkirts( mount, Mount.BodyBundle( id, costume ) ), id, remap, parents, bindPose ) );
 		Ragdoll.Build( builder, poses );
 
 		// Between the eyes, looking forward: where cameras and the face poser's portrait aim.
@@ -332,6 +332,15 @@ internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source )
 	protected override object Load()
 	{
 		var material = Material.Create( Path, "shaders/unity/umamusume.shader" );
+		// The game's colour textures carry no alpha: hair and body take their opacity from the triple mask's blue channel,
+		// cut away below _Cutoff (the black card behind a charm). Its "Alpha" materials (mtl_chr*_hair_Alpha0,
+		// mtl_bdy*_Alpha1), which the game swaps to its blended toon shaders, blend by it too. A face's blue channel is
+		// something else, so faces keep it all.
+		var name = source.Name;
+		bool face = name.EndsWith( "_face", StringComparison.OrdinalIgnoreCase );
+		if ( name.Contains( "alpha", StringComparison.OrdinalIgnoreCase ) )
+			material.SetFeature( "F_TRANSLUCENT", 1 );
+		material.Set( "g_flCutoff", face ? 0f : source.Floats.GetValueOrDefault( "_Cutoff", 0.5f ) );
 		if ( source.Textures.TryGetValue( "_MainTex", out var main ) && TextureLoader.Load( Host.Data, main ) is { } texture )
 			material.Set( "g_tColor", texture );
 
