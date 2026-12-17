@@ -12,11 +12,20 @@ internal static class Ragdoll
 	/// <summary>Meters to inches.</summary>
 	const float M = 39.3701f;
 
-	static readonly string[] Required =
+	/// <summary>The bones the ragdoll is fitted to, which the model keeps even where nothing is skinned to them.</summary>
+	public static readonly string[] Required =
 	[
 		"pelvis", "spine_0", "spine_1", "spine_2", "neck_0", "head",
 		"clavicle_L", "arm_upper_L", "arm_lower_L", "hand_L", "clavicle_R", "arm_upper_R", "arm_lower_R", "hand_R",
 		"leg_upper_L", "leg_lower_L", "ankle_L", "Toe_L", "leg_upper_R", "leg_lower_R", "ankle_R", "Toe_R",
+	];
+
+	/// <summary>The bones that carry a body.</summary>
+	public static readonly HashSet<string> Bodies =
+	[
+		"pelvis", "spine_0", "spine_2", "head",
+		"arm_upper_L", "arm_lower_L", "hand_L", "arm_upper_R", "arm_lower_R", "hand_R",
+		"leg_upper_L", "leg_lower_L", "ankle_L", "leg_upper_R", "leg_lower_R", "ankle_R",
 	];
 
 	/// <summary>The citizen's tags for the part of the body a bone carries.</summary>
@@ -56,6 +65,7 @@ internal static class Ragdoll
 
 		void Body( string bone, float mass, Vector3 a, Vector3 b, float radius )
 		{
+			if ( !Bodies.Contains( bone ) ) throw new ArgumentException( $"{bone} is not listed in Bodies.", nameof( bone ) );
 			var pose = bones[bone];
 			ids[bone] = ids.Count;
 			var body = builder.AddBody( mass, flesh, bone ).SetBindPose( pose ).SetDamping( 0.1f, 0.6f );

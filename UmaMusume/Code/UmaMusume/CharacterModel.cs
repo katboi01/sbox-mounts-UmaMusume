@@ -43,36 +43,61 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 
 		var builder = Model.Builder.WithName( Path );
 
-		// Only bones that skin something, and their ancestors, so that blend indices fit in a byte.
+		// Only bones that skin something, and their ancestors, so that blend indices fit in a byte; and those the ragdoll
+		// is fitted to, which a costume may skin nothing to: the Jiangshi's sleeves cover her hands.
+		for ( int i = 0; i < assembler.Bones.Count; i++ )
+			if ( Ragdoll.Required.Contains( BoneNames.ToSbox( assembler.Bones[i].Name ) ) ) assembler.MarkUsed( i );
 		var remap = new int[assembler.Bones.Count];
 		var poses = new Dictionary<string, Transform>();
 		var bindPose = new List<Transform>();
 		var boneNames = new List<string>();
+		var unityOf = new List<int>();
+		var parents = new List<int>();
 		var eyes = new List<Vector3>();
-		int boneCount = 0;
+		int AddBone( string name, Transform pose, int parent, int unity )
+		{
+			if ( bindPose.Count >= 256 ) throw new InvalidDataException( "Too many bones" );
+			builder.AddBone( name, pose.Position, pose.Rotation, parent >= 0 ? boneNames[parent] : null );
+			poses.TryAdd( name, pose );
+			bindPose.Add( pose );
+			boneNames.Add( name );
+			unityOf.Add( unity );
+			parents.Add( parent );
+			return bindPose.Count - 1;
+		}
+
+		// Addons can take a citizen-named body's bones as the citizen's, and a bone beside a limb, with no body of its own,
+		// for one of the limb's twist bones. The springs of skirts, ribbons and hair and the control bones beside a limb
+		// would be mistaken for those, so they hang from a bone on their parent's joint instead. They still move with the
+		// same bone.
+		var holdsBody = new HashSet<int>();
+		for ( int i = 0; i < assembler.Bones.Count; i++ )
+			if ( assembler.Bones[i] is { Used: true, Parent: >= 0 } bone && Ragdoll.Bodies.Contains( BoneNames.ToSbox( bone.Name ) ) )
+				holdsBody.Add( bone.Parent );
+		var extras = new Dictionary<int, int>();
+
 		for ( int i = 0; i < assembler.Bones.Count; i++ )
 		{
 			var bone = assembler.Bones[i];
 			remap[i] = -1;
 			if ( !bone.Used ) continue;
-			if ( boneCount >= 256 ) throw new InvalidDataException( "Too many bones" );
-			remap[i] = boneCount++;
-			var converted = ConvertBone( bone.World );
-			var position = converted.Position;
-			var rotation = converted.Rotation;
+			var pose = ConvertBone( bone.World );
 			var name = BoneNames.ToSbox( bone.Name );
 			if ( name is "eye_L" or "eye_R" )
 			{
-				eyes.Add( position );
-				if ( EyePivot( face, assembler, bone ) is { } pivot ) position = pivot;
+				eyes.Add( pose.Position );
+				if ( EyePivot( face, assembler, bone ) is { } pivot ) pose = pose.WithPosition( pivot );
 			}
-			builder.AddBone( name, position, rotation, bone.Parent >= 0 ? BoneNames.ToSbox( assembler.Bones[bone.Parent].Name ) : null );
-			var pose = new Transform( position, rotation );
-			poses.TryAdd( name, pose );
-			bindPose.Add( pose );
-			boneNames.Add( name );
+			int parent = bone.Parent >= 0 ? remap[bone.Parent] : -1;
+			if ( holdsBody.Contains( bone.Parent ) && (bone.Name.StartsWith( "Sp_", StringComparison.Ordinal ) || bone.Name.EndsWith( "_Ctrl", StringComparison.Ordinal )) )
+			{
+				if ( !extras.TryGetValue( bone.Parent, out var group ) )
+					extras[bone.Parent] = group = AddBone( $"{boneNames[parent]}_extras", bindPose[parent], parent, -1 );
+				parent = group;
+			}
+			remap[i] = AddBone( name, pose, parent, i );
 		}
-		Rig = new CharacterRig( assembler, remap, bindPose, boneNames );
+		Rig = new CharacterRig( assembler, unityOf, parents, bindPose, boneNames );
 		Ragdoll.Build( builder, poses );
 
 		// Between the eyes, looking forward: where cameras and the face poser's portrait aim.
@@ -126,8 +151,9 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 				var material = section.Material;
 				// Tears only show while a facial expression animates them in.
 				if ( material.Name.EndsWith( "_tear", StringComparison.OrdinalIgnoreCase ) ) continue;
-				// So do the gloom lines drawn down the cheeks (M_Line00), which share the face's texture.
-				if ( part.Name.StartsWith( "M_Line", StringComparison.Ordinal ) ) continue;
+				// So do the gloom lines drawn down the cheeks (M_Line00), which share the face's texture, and the blush
+				// (M_Cheek), whose texture also holds the marks of other expressions.
+				if ( part.Name.StartsWith( "M_Line", StringComparison.Ordinal ) || part.Name == "M_Cheek" ) continue;
 				if ( part.Name.StartsWith( "M_Tail", StringComparison.Ordinal ) && !tailTexture.IsNull && !material.Textures.ContainsKey( "_MainTex" ) )
 					material.Textures["_MainTex"] = tailTexture;
 				materials[material.Name] = material;
@@ -203,16 +229,18 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 	}
 
 	/// <summary>
-	/// The game's motion a clip below the model is baked from: the character's own idle where it has one, and the
-	/// walk and run every character shares.
+	/// The game's motion a clip below the model is baked from: the character's own idle where it has one, the walk and
+	/// run every character shares, and the last spurt she runs in a race, by her running type.
 	/// </summary>
 	string MotionBundle( string clip )
 	{
+		var running = Host.Characters.TryGetValue( id, out var chara ) ? chara.RunningType : 1;
 		var candidates = clip.ToLowerInvariant() switch
 		{
 			"idle" => new[] { $"3d/motion/event/body/chara/chr{id}_00/anm_eve_chr{id}_00_idle01_loop", "3d/motion/event/body/type00/anm_eve_type00_homestand01_loop" },
 			"walk" => ["3d/motion/event/body/type00/anm_eve_type00_walk01_loop"],
 			"run" => ["3d/motion/event/body/type00/anm_eve_type00_run01_loop"],
+			"sprint" => [$"3d/motion/racemain/body/type{running:00}/anm_rac_type{running:00}_run03_base", "3d/motion/racemain/_default/anm_rac_typexx_run03_base"],
 			_ => [],
 		};
 		return candidates.FirstOrDefault( Host.IsAvailable );
@@ -272,8 +300,6 @@ internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source )
 	protected override object Load()
 	{
 		var material = Material.Create( Path, "shaders/unity/umamusume.shader" );
-		// The game multiplies the blush over the face; the shader blends a matching tint instead.
-		if ( source.Name.EndsWith( "_cheek", StringComparison.OrdinalIgnoreCase ) ) material.SetFeature( "F_BLUSH", 1 );
 		if ( source.Textures.TryGetValue( "_MainTex", out var main ) && TextureLoader.Load( Host.Data, main ) is { } texture )
 			material.Set( "g_tColor", texture );
 

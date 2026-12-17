@@ -7,16 +7,18 @@ using Sandbox.Npcs.Schedules;
 namespace UmaUnity.UmaMusume;
 
 /// <summary>
-/// A character as an NPC, laid out like the sandbox's own scientist and driver: the sandbox's behaviour when the game
-/// has it, otherwise a wanderer, with the character's model animated by its own motions instead of the citizen's graph.
+/// A character as an NPC, laid out like the sandbox's own scientist: its behaviour when the game has it, otherwise a
+/// wanderer, with the character's model animated by its own motions instead of the citizen's graph.
 /// </summary>
-internal sealed class CharacterNpc( CharacterModel model, string name, string title, string behaviour ) : ResourceLoader<Mount>
+internal sealed class CharacterNpc( CharacterModel model, string name, string title ) : ResourceLoader<Mount>
 {
-	public const string Scientist = "Sandbox.Npcs.Scientist.ScientistNpc";
-	public const string Driver = "Sandbox.Npcs.Driver.DriverNpc";
+	const string Scientist = "Sandbox.Npcs.Scientist.ScientistNpc";
 
-	/// <summary>Speeds that suit the game's walk and jog: the sandbox's own are set for the citizen.</summary>
-	const float WalkSpeed = 55, RunSpeed = 150;
+	/// <summary>
+	/// The sandbox scientist's speeds, so she keeps up with a player she follows: a follower that falls far behind for a
+	/// few seconds gives up. Her clips play faster to match (<see cref="CharacterGraph"/>).
+	/// </summary>
+	internal const float WalkSpeed = 85, RunSpeed = 190;
 
 	PrefabFile prefab;
 
@@ -27,7 +29,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 
 		var builder = new PrefabBuilder().WithName( Path )
 			.WithMetadata( "Title", title )
-			.WithMetadata( "Description", behaviour == Driver ? $"{name}, who wanders and drives any vehicle she finds." : $"{name}, who wanders, follows you when used and flees danger." );
+			.WithMetadata( "Description", $"{name}, who wanders, follows you when used and flees danger." );
 		using ( builder.Scope() )
 		{
 			Game.ActiveScene.Enabled = false;
@@ -67,7 +69,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			navigation.TurnSpeed = 4;
 
 			root.AddComponent<AnimationLayer>();
-			if ( behaviour != Driver ) root.AddComponent<SpeechLayer>();
+			root.AddComponent<SpeechLayer>();
 
 			var animator = root.AddComponent<UmaAnimator>();
 			animator.Renderer = renderer;
@@ -99,10 +101,10 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 		return prefab = builder.Create() ?? throw new InvalidOperationException( $"{Path}: could not create the NPC prefab." );
 	}
 
-	/// <summary>The sandbox's NPC by its type name; a wanderer where the running game doesn't have it.</summary>
-	BaseNpc CreateBehaviour( GameObject root )
+	/// <summary>The sandbox's scientist by its type name; a wanderer where the running game doesn't have it.</summary>
+	static BaseNpc CreateBehaviour( GameObject root )
 	{
-		if ( TypeLibrary.GetType( behaviour ) is { } type && type.TargetType.IsAssignableTo( typeof( BaseNpc ) ) && root.Components.Create( type ) is BaseNpc npc )
+		if ( TypeLibrary.GetType( Scientist ) is { } type && type.TargetType.IsAssignableTo( typeof( BaseNpc ) ) && root.Components.Create( type ) is BaseNpc npc )
 			return npc;
 		return root.AddComponent<UmaNpc>();
 	}

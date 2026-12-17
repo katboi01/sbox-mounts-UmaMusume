@@ -14,24 +14,17 @@ internal sealed class CharacterRig
 	internal readonly record struct UnityBone( int Parent, N.Matrix4x4 Local, uint Hash );
 
 	readonly UnityBone[] unity;
-	readonly int[] unityOf;   // per model bone
+	readonly int[] unityOf;   // per model bone, -1 for bones the model added
 	readonly int[] parentOf;  // per model bone, -1 for roots
 	readonly Transform[] bind; // per model bone, model space
 	readonly bool[] keepBind; // bones the model moved away from where Unity has them (the eyes' pivots)
 	public string[] Names { get; }
 
-	public CharacterRig( CharacterAssembler assembler, int[] remap, IReadOnlyList<Transform> bind, IReadOnlyList<string> names )
+	public CharacterRig( CharacterAssembler assembler, IReadOnlyList<int> unityOf, IReadOnlyList<int> parentOf, IReadOnlyList<Transform> bind, IReadOnlyList<string> names )
 	{
 		unity = assembler.Bones.Select( b => new UnityBone( b.Parent, b.Local, MotionClip.PathHash( b.Path ) ) ).ToArray();
-		int count = bind.Count;
-		unityOf = new int[count];
-		parentOf = new int[count];
-		for ( int i = 0; i < remap.Length; i++ ) if ( remap[i] >= 0 ) unityOf[remap[i]] = i;
-		for ( int m = 0; m < count; m++ )
-		{
-			int parent = assembler.Bones[unityOf[m]].Parent;
-			parentOf[m] = parent >= 0 ? remap[parent] : -1;
-		}
+		this.unityOf = unityOf.ToArray();
+		this.parentOf = parentOf.ToArray();
 		this.bind = bind.ToArray();
 		Names = names.ToArray();
 		keepBind = Names.Select( n => n is "eye_L" or "eye_R" ).ToArray();
@@ -66,7 +59,7 @@ internal sealed class CharacterRig
 		{
 			int parent = parentOf[m];
 			var bindLocal = parent >= 0 ? bind[parent].ToLocal( bind[m] ) : bind[m];
-			world[m] = moved[unityOf[m]] && !keepBind[m]
+			world[m] = unityOf[m] >= 0 && moved[unityOf[m]] && !keepBind[m]
 				? CharacterModel.ConvertBone( unityWorld[unityOf[m]] )
 				: parent >= 0 ? world[parent].ToWorld( bindLocal ) : bind[m];
 			locals[m] = parent >= 0 ? world[parent].ToLocal( world[m] ) : world[m];
@@ -117,7 +110,8 @@ internal sealed class CharacterClip( string bundle ) : ResourceLoader<Mount>
 }
 
 /// <summary>
-/// Stands, walks or runs by move_speed: the clips cross-fade by speed and play faster or slower so the feet keep up.
+/// Stands, walks, jogs or sprints by move_speed: walking at the NPC's walk speed and sprinting as she does in a race at
+/// its run speed, jogging between, each clip playing faster or slower so the feet keep up.
 /// </summary>
 internal sealed class CharacterGraph : ResourceLoader<Mount>
 {
@@ -132,6 +126,7 @@ internal sealed class CharacterGraph : ResourceLoader<Mount>
 		var idle = Get( "idle" );
 		var walk = Get( "walk" );
 		var run = Get( "run" );
+		var sprint = Get( "sprint" );
 		if ( idle is null ) return null;
 
 		var graph = Graph.Builder.WithSkeleton( skeleton );
@@ -140,6 +135,9 @@ internal sealed class CharacterGraph : ResourceLoader<Mount>
 		GraphBuilder.Node Weight( float from, float to ) => graph.Clamp( graph.Remap( speed, new Vector2( from, to ), new Vector2( 0, 1 ) ), 0, 1 );
 		float walkSpeed = Math.Max( parent.GroundSpeeds.GetValueOrDefault( "walk" ), 20 );
 		float runSpeed = Math.Max( parent.GroundSpeeds.GetValueOrDefault( "run" ), walkSpeed * 1.5f );
+		float sprintSpeed = Math.Max( parent.GroundSpeeds.GetValueOrDefault( "sprint" ), runSpeed * 1.5f );
+		// The jog is fully in halfway from her walk to her run speed, and gives way to the sprint by her run speed.
+		float jogging = (CharacterNpc.WalkSpeed + CharacterNpc.RunSpeed) / 2;
 
 		// VelocityScale reads the clip's root motion, and these clips have none, so it would hold them still.
 		GraphBuilder.Node Paced( Clip clip, float clipSpeed ) =>
@@ -149,8 +147,14 @@ internal sealed class CharacterGraph : ResourceLoader<Mount>
 		if ( walk is not null )
 		{
 			GraphBuilder.Node moving = Paced( walk, walkSpeed );
+			var fastest = CharacterNpc.WalkSpeed;
 			if ( run is not null )
-				moving = graph.Blend( moving, Paced( run, runSpeed ), Weight( walkSpeed, runSpeed ) );
+			{
+				fastest = sprint is null ? CharacterNpc.RunSpeed : jogging;
+				moving = graph.Blend( moving, Paced( run, runSpeed ), Weight( CharacterNpc.WalkSpeed, fastest ) );
+			}
+			if ( sprint is not null )
+				moving = graph.Blend( moving, Paced( sprint, sprintSpeed ), Weight( fastest, CharacterNpc.RunSpeed ) );
 			root = graph.Blend( root, moving, Weight( 0, walkSpeed * 0.5f ) );
 		}
 		return graph.Create( root, Path );

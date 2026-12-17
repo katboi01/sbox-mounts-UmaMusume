@@ -26,7 +26,8 @@ public sealed class Mount : GameMount
 	internal AssetIndex Index => bundles?.Index;
 
 	/// <param name="Dresses">Costume names by costume number (the dress's body_type_sub).</param>
-	internal sealed record Character( int Id, string Name, int TailModel, Dictionary<int, string> Dresses );
+	/// <param name="RunningType">How she runs in a race (race_running_type): the race motions' body type she uses.</param>
+	internal sealed record Character( int Id, string Name, int TailModel, Dictionary<int, string> Dresses, int RunningType );
 
 	// The assets are downloaded after installing, and their absence is reported when mounting.
 	protected override bool HasData( BaseFileSystem files ) => true;
@@ -102,7 +103,7 @@ public sealed class Mount : GameMount
 			path += ".vmdl";
 			var model = new CharacterModel( id, costume );
 			context.Add( ResourceType.Model, path, model );
-			AddNpcs( context, chara, costume, model, paths );
+			AddNpc( context, chara, costume, model, paths );
 		}
 
 		foreach ( var track in Tracks.Values )
@@ -121,24 +122,17 @@ public sealed class Mount : GameMount
 		int.TryParse( costume, out var number ) && chara.Dresses.TryGetValue( number, out var name ) ? name : $"Costume {costume}";
 
 	/// <summary>
-	/// The character as NPCs in this costume: the sandbox's scientist, and in their default costume also its driver.
-	/// Both walk and run on the character's own motions.
+	/// The character as an NPC in this costume, the sandbox's scientist walking and running on the character's own motions.
 	/// </summary>
-	static void AddNpcs( MountContext context, Character chara, string costume, CharacterModel model, HashSet<string> paths )
+	static void AddNpc( MountContext context, Character chara, string costume, CharacterModel model, HashSet<string> paths )
 	{
 		var dress = CostumeName( chara, costume );
 		var slug = Slug( chara.Name );
 		var file = $"npc/{slug}/{slug}_{Slug( dress )}";
 		if ( !paths.Add( file ) ) file = $"{file}_{costume}";
-		var npc = new CharacterNpc( model, chara.Name, $"{chara.Name} ({dress})", CharacterNpc.Scientist );
+		var npc = new CharacterNpc( model, chara.Name, $"{chara.Name} ({dress})" );
 		npc.Tags.Add( "npc" );
 		context.Add( ResourceType.PrefabFile, $"{file}.prefab", npc );
-
-		var driver = $"npc/{slug}/{slug}_driver";
-		if ( costume != "00" || !paths.Add( driver ) ) return;
-		var driving = new CharacterNpc( model, chara.Name, $"{chara.Name} (Driver)", CharacterNpc.Driver );
-		driving.Tags.Add( "npc" );
-		context.Add( ResourceType.PrefabFile, $"{driver}.prefab", driving );
 	}
 
 	internal static string BodyBundle( int id, string costume ) => $"3d/chara/body/bdy{id}_{costume}/pfb_bdy{id}_{costume}";
@@ -194,12 +188,13 @@ public sealed class Mount : GameMount
 		var dresses = ReadDresses( db );
 		if ( !db.HasTable( "chara_data" ) ) return;
 		var chara = db.Columns( "chara_data" );
-		int idColumn = Array.IndexOf( chara, "id" ), tailColumn = Array.IndexOf( chara, "tail_model_id" );
+		int idColumn = Array.IndexOf( chara, "id" ), tailColumn = Array.IndexOf( chara, "tail_model_id" ), runColumn = Array.IndexOf( chara, "race_running_type" );
 		foreach ( var row in db.Rows( "chara_data" ) )
 		{
 			if ( row[idColumn] is not long id ) continue;
 			int tail = tailColumn >= 0 && row[tailColumn] is long t ? (int)t : 0;
-			Characters[(int)id] = new Character( (int)id, names.GetValueOrDefault( id, id.ToString() ), tail, dresses.GetValueOrDefault( (int)id ) ?? [] );
+			int running = runColumn >= 0 && row[runColumn] is long r ? (int)r : 1;
+			Characters[(int)id] = new Character( (int)id, names.GetValueOrDefault( id, id.ToString() ), tail, dresses.GetValueOrDefault( (int)id ) ?? [], running );
 		}
 	}
 
