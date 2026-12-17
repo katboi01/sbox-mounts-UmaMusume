@@ -16,8 +16,11 @@ namespace UmaUnity.UmaMusume;
 /// </remarks>
 internal sealed record RaceTrack( int Id, string Name, int Resource )
 {
-	/// <summary>The prefabs to place, and whether they are the race's own set or the cutscene copy.</summary>
-	internal sealed record Set( string[] Prefabs, bool Cutscene );
+	/// <summary>
+	/// The prefabs to place, whether they are the race's own set or the cutscene copy, and the colour texture bundle
+	/// for each kind of course material (base00, turf00, dirt00...) that the environment swaps in.
+	/// </summary>
+	internal sealed record Set( string[] Prefabs, bool Cutscene, IReadOnlyDictionary<string, string> Swaps );
 
 	public static void Read( SqliteDatabase db, Dictionary<int, RaceTrack> tracks )
 	{
@@ -46,7 +49,7 @@ internal sealed record RaceTrack( int Id, string Name, int Resource )
 	string Folder => $"3d/env/race/race{Id}";
 
 	/// <summary>The environment asset's settings for this course, or null if it isn't downloaded.</summary>
-	static ScriptFields Environment( Mount mount, RaceTrack track )
+	internal static ScriptFields Environment( Mount mount, RaceTrack track )
 	{
 		var name = $"race/env/race{track.Id}/ast_race{track.Id}_{track.Resource}";
 		if ( !mount.IsAvailable( name ) ) return null;
@@ -71,13 +74,38 @@ internal sealed record RaceTrack( int Id, string Name, int Resource )
 			var skyFolder = $"{track.Folder}/race{track.Id}_6000/pfb_env_race{track.Id}_6000_";
 			var skyPrefab = new[] { $"{skyFolder}{sky:000}", $"{skyFolder}{sky / 100 * 100:000}" }.FirstOrDefault( mount.IsAvailable );
 			if ( skyPrefab is not null ) prefabs.Add( skyPrefab );
-			return new Set( prefabs.ToArray(), false );
+			return new Set( prefabs.ToArray(), false, Swaps( mount, track, env ) );
 		}
 
 		var cutscene = $"{track.Folder}/race{track.Id}_cutt000/pfb_env_race{track.Id}_cutt000_";
 		var cutscenePrefab = new[] { $"{cutscene}{courseBase:000}" }
 			.Concat( mount.Index.Entries.Keys.Where( n => n.StartsWith( cutscene, StringComparison.Ordinal ) ).Order() )
 			.FirstOrDefault( mount.IsAvailable );
-		return cutscenePrefab is null ? null : new Set( [cutscenePrefab], true );
+		return cutscenePrefab is null ? null : new Set( [cutscenePrefab], true, Swaps( mount, track, env ) );
+	}
+
+	/// <summary>
+	/// The race set's course materials have no colour texture of their own: the environment's swapTextures give one
+	/// per season and time of day. Its keys are slots (material_base00_01, material_turf00_00) rather than material
+	/// names, so they are matched by kind: base00 goes to mtl_env_race10006_0000_002_base00_lm01, _base00_H and so on.
+	/// </summary>
+	static Dictionary<string, string> Swaps( Mount mount, RaceTrack track, ScriptFields env )
+	{
+		var swaps = new Dictionary<string, string>();
+		if ( env?.List( "swapTextures" ) is not { } list ) return swaps;
+		foreach ( var entry in list.OfType<ScriptFields>() )
+		{
+			var slot = entry.String( "materialName" );
+			var texture = entry.String( "textureName" );
+			if ( string.IsNullOrEmpty( slot ) || string.IsNullOrEmpty( texture ) || !slot.StartsWith( "material_", StringComparison.Ordinal ) ) continue;
+			var kind = slot["material_".Length..];
+			if ( kind.LastIndexOf( '_' ) is > 0 and var cut ) kind = kind[..cut];
+			if ( swaps.ContainsKey( kind ) ) continue;
+			var bundle = $"{track.Folder}/race{track.Id}_0000/textures/{texture}";
+			if ( !mount.IsAvailable( bundle ) )
+				bundle = mount.Index.Entries.Keys.Where( n => n.EndsWith( "/" + texture, StringComparison.Ordinal ) ).FirstOrDefault( mount.IsAvailable );
+			if ( bundle is not null ) swaps[kind] = bundle;
+		}
+		return swaps;
 	}
 }

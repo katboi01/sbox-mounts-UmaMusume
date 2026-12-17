@@ -17,7 +17,30 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 	/// <summary>The scene refers to the built model by name, which only resolves while something holds on to it.</summary>
 	readonly List<Model> models = [];
 
-	protected override void OnSceneUnloaded() => models.Clear();
+	protected override void OnSceneUnloaded()
+	{
+		models.Clear();
+		swapped.Clear();
+	}
+
+	/// <summary>
+	/// The game's own picture of the course, as its race menus show it; failing that, the backdrop of its finish
+	/// screen; failing that (Longchamp has neither), the course itself rendered from above.
+	/// </summary>
+	protected override Texture GetThumbnail()
+	{
+		var bundle = new[] { $"race/courseimage/course_race_thumb_{track.Id}" }
+			.Concat( Host.Index.Entries.Keys.Where( n => n.StartsWith( $"bg/vertical_bg_race_goal_{track.Id}_", StringComparison.Ordinal ) ).Order() )
+			.FirstOrDefault( Host.IsAvailable );
+		if ( bundle is not null && Host.Data.All( bundle, ClassId.Texture2D ).FirstOrDefault() is { IsNull: false } image )
+			return TextureLoader.Load( Host.Data, image, upright: true );
+
+		var course = BuildModels().Course;
+		if ( course is null ) return null;
+		var bitmap = course.RenderThumbnail( new Resource.ThumbnailOptions { Width = 512, Height = 512 } );
+		swapped.Clear();
+		return bitmap?.ToTexture();
+	}
 
 	public override string Title => set.Cutscene ? $"{track.Name} Racecourse (cutscene)" : $"{track.Name} Racecourse";
 
@@ -32,7 +55,11 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 		public readonly List<int> Indices = [];
 	}
 
-	protected override void BuildScene()
+	/// <summary>
+	/// The course's meshes merged by material: the course itself, lit by the scene and with collision on its solid parts,
+	/// and the ring of distant scenery around it, drawn as painted.
+	/// </summary>
+	(Model Course, Model Backdrop, bool Collides, List<Vector3> Turf) BuildModels()
 	{
 		var batches = new Dictionary<MaterialRef, Batch>();
 		var turf = new List<Vector3>();
@@ -45,46 +72,67 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 					Collect( top, N.Matrix4x4.Identity, false, batches, turf );
 		}
 
-		var root = new GameObject( true, Title );
-		var builder = Model.Builder.WithName( $"{Host.Ident}/race{track.Id}/course" );
+		var course = Model.Builder.WithName( $"{Host.Ident}/race{track.Id}/course" );
+		var backdrop = Model.Builder.WithName( $"{Host.Ident}/race{track.Id}/backdrop" );
+		int courseMeshes = 0, backdropMeshes = 0;
 		var collisionVertices = new List<Vector3>();
 		var collisionIndices = new List<int>();
-		var materials = new Dictionary<MaterialRef, Material>();
 		foreach ( var batch in batches.Values )
 		{
 			if ( batch.Indices.Count == 0 ) continue;
-			if ( !materials.TryGetValue( batch.Source, out var material ) )
-				materials[batch.Source] = material = CreateMaterial( batch.Source );
-			var mesh = new Mesh( material );
+			bool distant = Backdrop( batch.Source );
+			var mesh = new Mesh( CreateMaterial( batch.Source, distant ) );
 			mesh.CreateVertexBuffer( batch.Vertices.Count, batch.Vertices );
 			mesh.CreateIndexBuffer( batch.Indices.Count, batch.Indices );
 			mesh.Bounds = BBox.FromPoints( batch.Vertices.Select( v => v.position ) );
-			builder.AddMesh( mesh );
+			if ( distant ) { backdrop.AddMesh( mesh ); backdropMeshes++; continue; }
+			course.AddMesh( mesh );
+			courseMeshes++;
 
 			if ( !batch.Solid ) continue;
 			int offset = collisionVertices.Count;
 			collisionVertices.AddRange( batch.Vertices.Select( v => v.position ) );
 			collisionIndices.AddRange( batch.Indices.Select( i => i + offset ) );
 		}
-		if ( collisionIndices.Count > 0 ) builder.AddCollisionMesh( collisionVertices, collisionIndices );
-		var model = builder.Create();
-		models.Add( model );
+		if ( collisionIndices.Count > 0 ) course.AddCollisionMesh( collisionVertices, collisionIndices );
+		return (courseMeshes > 0 ? course.Create() : null, backdropMeshes > 0 ? backdrop.Create() : null, collisionIndices.Count > 0, turf);
+	}
 
-		var course = new GameObject( true, "Course" ) { Parent = root };
-		course.AddComponent<ModelRenderer>().Model = model;
-		if ( collisionIndices.Count > 0 )
+	/// <summary>The scenery ring the race set places around the course (race{id}_6000): hills and buildings painted on cards.</summary>
+	static bool Backdrop( MaterialRef material ) => material.Name.Contains( "_6000_", StringComparison.Ordinal );
+
+	protected override void BuildScene()
+	{
+		var (courseModel, backdropModel, collides, turf) = BuildModels();
+		var root = new GameObject( true, Title );
+
+		if ( courseModel is not null )
 		{
-			course.Tags.Add( "world" );
-			var collider = course.AddComponent<ModelCollider>();
-			collider.Model = model;
-			collider.Static = true;
+			models.Add( courseModel );
+			var course = new GameObject( true, "Course" ) { Parent = root };
+			course.AddComponent<ModelRenderer>().Model = courseModel;
+			if ( collides )
+			{
+				course.Tags.Add( "world" );
+				var collider = course.AddComponent<ModelCollider>();
+				collider.Model = courseModel;
+				collider.Static = true;
+			}
+		}
+		if ( backdropModel is not null )
+		{
+			models.Add( backdropModel );
+			var backdrop = new GameObject( true, "Backdrop" ) { Parent = root };
+			var renderer = backdrop.AddComponent<ModelRenderer>();
+			renderer.Model = backdropModel;
+			// Kilometres of cards around the course: their shadows would only darken it at random.
+			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
 		}
 
-		// The course's own textures and lightmaps carry its lighting; the sky fills in the characters placed on it.
-		var sky = new GameObject( true, "Sky" ) { Parent = root };
-		sky.AddComponent<SkyBox2D>();
-		var sun = new GameObject( true, "Sun" ) { Parent = root, WorldRotation = Rotation.From( 50, 135, 0 ) };
-		sun.AddComponent<DirectionalLight>().SkyColor = Color.White * 0.4f;
+		AddLighting( root );
+
+		// NPCs path over the course and the infield; the sandbox's followers need it as much as its monsters.
+		root.Scene.NavMesh.IsEnabled = true;
 
 		// On the track, at its inside edge nearest the middle of the course.
 		if ( turf.Count > 0 )
@@ -95,6 +143,29 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 			spawn.AddComponent<SpawnPoint>();
 		}
 	}
+
+	/// <summary>
+	/// A clear afternoon: a sun that casts shadows, and the sky's light around it, as strong as the game's environment
+	/// makes the shade (its light probes' shadow colour).
+	/// </summary>
+	void AddLighting( GameObject root )
+	{
+		var env = RaceTrack.Environment( Host, track );
+		var shade = ColorOf( env?.Object( "DirectionalLightParam" )?.Object( "LightProbeShadowColor" ), new Color( 0.44f, 0.5f, 0.55f ) );
+
+		var sky = new GameObject( true, "Sky" ) { Parent = root };
+		var skybox = sky.AddComponent<SkyBox2D>();
+		skybox.Tint = Color.White;
+
+		var sun = new GameObject( true, "Sun" ) { Parent = root, WorldRotation = Rotation.From( 50, 135, 0 ) };
+		var light = sun.AddComponent<DirectionalLight>();
+		light.LightColor = new Color( 1f, 0.97f, 0.9f ) * 2.2f;
+		light.SkyColor = shade * 0.6f;
+		light.Shadows = true;
+	}
+
+	static Color ColorOf( ScriptFields value, Color fallback ) =>
+		value is null ? fallback : new Color( value.Float( "r" ), value.Float( "g" ), value.Float( "b" ) );
 
 	/// <summary>Adds the renderers under a transform to the batches, in world space.</summary>
 	readonly Dictionary<ObjectRef, MaterialRef> materialAssets = [];
@@ -167,34 +238,57 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 		}
 	}
 
-	/// <summary>Materials without a colour texture are placeholders or screens the game draws into at runtime.</summary>
-	static bool Drawn( MaterialRef material ) =>
-		material is not null && material.Name != "Default-Material" && material.Textures.ContainsKey( "_MainTex" )
+	/// <summary>
+	/// Materials without a colour texture, here or swapped in by the environment, are placeholders or screens the game
+	/// draws into at runtime.
+	/// </summary>
+	bool Drawn( MaterialRef material ) =>
+		material is not null && material.Name != "Default-Material" && !ColorTexture( material ).IsNull
 		// Blob shadows under the rails, which the game multiplies over the ground.
 		&& !material.Name.Contains( "_shadow", StringComparison.OrdinalIgnoreCase );
+
+	readonly Dictionary<string, ObjectRef> swapped = [];
+
+	/// <summary>The material's own colour texture, or the environment's for its kind (base00, turf00...).</summary>
+	ObjectRef ColorTexture( MaterialRef material )
+	{
+		if ( material.Textures.TryGetValue( "_MainTex", out var main ) ) return main;
+		foreach ( var (kind, bundle) in set.Swaps )
+		{
+			if ( !material.Name.Contains( $"_{kind}", StringComparison.Ordinal ) ) continue;
+			if ( !swapped.TryGetValue( bundle, out var texture ) )
+			{
+				var name = bundle[(bundle.LastIndexOf( '/' ) + 1)..];
+				var textures = Host.Data.All( bundle, ClassId.Texture2D ).ToList();
+				swapped[bundle] = texture = textures.FirstOrDefault( t => t.Name == name ) is { IsNull: false } named ? named : textures.FirstOrDefault();
+			}
+			if ( !texture.IsNull ) return texture;
+		}
+		return default;
+	}
 
 	/// <summary>Opaque materials that aren't crowds: something to stand on or bump into.</summary>
 	static bool Solid( MaterialRef material ) =>
 		material.Floats.GetValueOrDefault( "_Mode" ) < 2 && !material.Name.Contains( "audience", StringComparison.OrdinalIgnoreCase );
 
-	Material CreateMaterial( MaterialRef source )
+	Material CreateMaterial( MaterialRef source, bool painted )
 	{
 		var material = Material.Create( $"race{track.Id}/{source.Name}", "shaders/unity/umamusume_env.shader" );
-		var main = source.Textures["_MainTex"];
+		var main = ColorTexture( source );
 		if ( TextureLoader.Load( Host.Data, main ) is { } color ) material.Set( "g_tColor", color );
-		// Textures with alpha cut out leaves, crowds and railings.
+		// Textures with alpha cut out leaves, crowds and railings, which are seen from both sides.
 		if ( new TextureData( Host.Data, main ).SourceFormat is TextureFormat.DXT5 or TextureFormat.RGBA32 or TextureFormat.ARGB32 or TextureFormat.Alpha8 )
 		{
 			material.SetFeature( "F_ALPHA_TEST", 1 );
+			material.SetFeature( "F_RENDER_BACKFACES", 1 );
 			material.Set( "g_flAlphaCutoff", source.Floats.GetValueOrDefault( "_Mode" ) >= 2 ? 0.5f : Math.Clamp( source.Floats.GetValueOrDefault( "_Cutoff", 0.5f ), 0.05f, 0.95f ) );
 		}
-		// The lightmap blends from the material's shadow colour to its lit colour, on the second UV set.
-		if ( source.Textures.TryGetValue( "_LightTex", out var light ) && TextureLoader.Load( Host.Data, light ) is { } lightmap )
+		if ( painted ) material.SetFeature( "F_UNLIT", 1 );
+		// Where the game baked shade into the course, on the second UV set.
+		else if ( source.Textures.TryGetValue( "_LightTex", out var light ) && TextureLoader.Load( Host.Data, light ) is { } lightmap )
 		{
 			material.SetFeature( "F_LIGHTMAP", 1 );
 			material.Set( "g_tLightmap", lightmap );
-			material.Set( "g_vLitColor", Linear( source.Colors.GetValueOrDefault( "_LightmapColor", N.Vector4.One ) ) );
-			material.Set( "g_vShadowColor", Linear( source.Colors.GetValueOrDefault( "_LightmapShadowColor", new N.Vector4( 0.25f, 0.29f, 0.35f, 1 ) ) ) );
 		}
 		var tint = source.Colors.GetValueOrDefault( "_Color", N.Vector4.One ) * source.Colors.GetValueOrDefault( "_MulColor0", N.Vector4.One );
 		material.Set( "g_vColorTint", Linear( tint ) );
