@@ -77,6 +77,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			var animator = root.AddComponent<UmaAnimator>();
 			animator.Renderer = renderer;
 			animator.GraphPath = $"{model.Path}/{CharacterGraph.FileName}";
+			root.AddComponent<UmaLook>().Renderer = renderer;
 
 			var physics = root.AddComponent<Rigidbody>();
 			physics.MotionEnabled = false;

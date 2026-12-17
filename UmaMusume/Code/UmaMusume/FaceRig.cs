@@ -84,7 +84,7 @@ internal sealed class FaceRig
 
 	/// <summary>
 	/// The morphs to build: the names s&amp;box's face poser drives on every rig, each mapped to the game's closest
-	/// expression. Gaze is left to the eye bones, which turn about a pivot that copies the game's eye movement.
+	/// expression. Gaze is left to the eye bones: <see cref="UmaEyeGaze"/> turns their rotation into the game's gaze targets.
 	/// </summary>
 	public List<Morph> Morphs()
 	{
@@ -112,7 +112,7 @@ internal sealed class FaceRig
 	}
 
 	/// <summary>The base pose of every bone a target moves, from the targets numbered 0.</summary>
-	Dictionary<string, Trs> BasePose()
+	internal Dictionary<string, Trs> BasePose()
 	{
 		var pose = new Dictionary<string, Trs>( StringComparer.Ordinal );
 		foreach ( var target in Targets.Where( t => t.Index == 0 ) )
@@ -123,6 +123,9 @@ internal sealed class FaceRig
 	/// <summary>A bone's offset from its rest position for one target at a weight of 1, in its parent's space.</summary>
 	public Vector3? Translation( string category, int index, int group, string bone ) =>
 		Find( category, index, group )?.Bones.Where( b => b.Bone == bone ).Select( b => (Vector3?)b.Position ).FirstOrDefault();
+
+	/// <summary>A side's gaze target: sideways, or up and down when <paramref name="vertical"/>; null if the face has none.</summary>
+	public Target GazeTarget( bool left, bool vertical ) => Find( "eye", vertical ? EyeYRange : EyeXRange, left ? 1 : 0 );
 
 	/// <summary>How a target moved the eyes sideways, for <see cref="EyePivot"/>.</summary>
 	public Vector3? EyeSideways( bool left, string bone ) => Translation( "eye", EyeXRange, left ? 1 : 0, bone );
@@ -146,7 +149,7 @@ internal sealed class FaceRig
 	}
 
 	/// <summary>Euler angles as the game applies them: Maya order, Z then Y then X, as Unity quaternions.</summary>
-	static Quaternion FromMayaEuler( Vector3 degrees )
+	internal static Quaternion FromMayaEuler( Vector3 degrees )
 	{
 		const float rad = MathF.PI / 180;
 		var x = Quaternion.CreateFromAxisAngle( Vector3.UnitX, degrees.X * rad );
@@ -155,7 +158,7 @@ internal sealed class FaceRig
 		return z * y * x;
 	}
 
-	static Matrix4x4 Compose( Vector3 position, Vector3 euler, Vector3 scale ) =>
+	internal static Matrix4x4 Compose( Vector3 position, Vector3 euler, Vector3 scale ) =>
 		Matrix4x4.CreateScale( scale ) * Matrix4x4.CreateFromQuaternion( FromMayaEuler( euler ) ) * Matrix4x4.CreateTranslation( position );
 
 	/// <summary>A vertex's change under a morph, in Unity space and meters.</summary>

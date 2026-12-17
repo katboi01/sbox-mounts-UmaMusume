@@ -157,7 +157,9 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 		var skybox = sky.AddComponent<SkyBox2D>();
 		skybox.Tint = Color.White;
 
-		var sun = new GameObject( true, "Sun" ) { Parent = root, WorldRotation = Rotation.From( 50, 135, 0 ) };
+		// The sky is the engine's default (skybox_day_01), whose painted sun stands about 30° up towards yaw 144°: shine from there,
+		// so shadows fall away from the sun in view. (The game's own sun, DirectionalLightParam.LightRotation, is left at zero.)
+		var sun = new GameObject( true, "Sun" ) { Parent = root, WorldRotation = Rotation.From( 30, 144 - 180, 0 ) };
 		var light = sun.AddComponent<DirectionalLight>();
 		light.LightColor = new Color( 1f, 0.97f, 0.9f ) * 2.2f;
 		light.SkyColor = shade * 0.6f;
