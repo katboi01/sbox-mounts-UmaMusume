@@ -8,6 +8,8 @@ Feature( F_EYE, 0..1, "Eye" );
 // The game's two-tone toon shading: its painted shadow colour where the surface turns from the light.
 Feature( F_TOON, 0..1, "Toon" );
 FeatureRule( Allow1( F_EYE, F_TOON ), "One material type" );
+// The game's see-through parts (its "Alpha" materials: veils, ribbons, lace): blended by the shadow mask's blue channel.
+Feature( F_TRANSLUCENT, 0..1, "Translucent" );
 
 Mode( Forward );
 Mode( Depth, S_MODE_DEPTH );
@@ -39,6 +41,14 @@ struct PixelInput
 #if ( PROGRAM == VFX_PROGRAM_PS )
 StaticCombo( S_EYE, F_EYE, Sys( ALL ) );
 StaticCombo( S_TOON, F_TOON, Sys( ALL ) );
+StaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );
+#if S_TRANSLUCENT
+	BoolAttribute( translucent, true );
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, SRC_ALPHA );
+	RenderState( DstBlend, INV_SRC_ALPHA );
+	RenderState( DepthWriteEnable, false );
+#endif
 #include "sbox/pixel.slangh"
 #include "sbox/classes/light.slangh"
 #include "sbox/classes/ambient_light.slangh"
@@ -48,6 +58,8 @@ SamplerState g_sColor < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
 CreateInputTexture2D( Color, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 1, 1, 1, 1 ) );
 Texture2D g_tColor < Channel( RGBA, Box( Color ), Srgb ); OutputFormat( DXT5 ); SrgbRead( true ); >;
 float3 g_vColorTint < Default3( 1, 1, 1 ); >;
+// Toon surfaces are cut away where the shadow mask's blue channel (the game's opacity) falls below this.
+float g_flCutoff < Default( 0 ); >;
 
 #if S_EYE
 	CreateInputTexture2D( High0, Linear, 8, "None", "_mask", ",0/,0/0", Default4( 0, 0, 0, 0 ) );
@@ -138,18 +150,32 @@ DecalLayer GatherDecals( PixelInput i, float3 normal )
 [shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
 {
 	float2 uvMain = i.vTextureCoords.xy;
-	float3 albedo = g_tColor.Sample( g_sColor, uvMain ).rgb * g_vColorTint;
+	float4 texel = g_tColor.Sample( g_sColor, uvMain );
+	float3 albedo = texel.rgb * g_vColorTint;
+	float opacity = 1;
+	#if S_TOON
+		// The game's colour textures have no alpha: its opacity is the shadow mask's blue channel.
+		float4 masks = g_tShadowMask.Sample( g_sColor, uvMain );
+		clip( masks.b - g_flCutoff );
+		#if S_TRANSLUCENT
+			opacity = masks.b;
+			// Shadows and depth take only the parts that are mostly there.
+			#if S_MODE_DEPTH
+				clip( opacity - 0.5 );
+			#endif
+		#endif
+	#endif
 	float3 normal = normalize( i.vNormalWs );
 	DecalLayer decalLayer = GatherDecals( i, normal );
 	albedo = albedo * decalLayer.Scale + decalLayer.Offset;
 	normal = decalLayer.Normal;
 	#if S_TOON
 		// The mask's red channel biases each spot towards light or shadow, as in the game.
-		float mask = g_tShadowMask.Sample( g_sColor, uvMain ).r;
+		float mask = masks.r;
 		ToonLight light = GatherLight( i, normal, mask, g_flToonStep, max( g_flToonFeather, 0.02 ) );
 		float3 shadow = g_tToon.Sample( g_sColor, uvMain ).rgb * g_vColorTint;
 		shadow = shadow * decalLayer.Scale + decalLayer.Offset;
-		return float4( ApplyFog( i, albedo * light.Lit + shadow * light.Shade ), 1 );
+		return float4( ApplyFog( i, albedo * light.Lit + shadow * light.Shade ), opacity );
 	#else
 		// Eyes and brows take the light softly, with no hard terminator across them.
 		ToonLight light = GatherLight( i, normal, 1, -1, 1 );
@@ -161,7 +187,7 @@ DecalLayer GatherDecals( PixelInput i, float3 normal )
 				+ ( g_tHigh1.Sample( g_sColor, uv ).r * g_flHigh1Strength > g_flHighLimit ? 1.0 : 0.0 );
 			color = saturate( color );
 		#endif
-		return float4( ApplyFog( i, color * total ), 1 );
+		return float4( ApplyFog( i, color * total ), opacity );
 	#endif
 }
 #endif

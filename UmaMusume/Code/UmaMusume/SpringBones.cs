@@ -39,6 +39,7 @@ public sealed class UmaSpringBones : Component
 	BoneCollection.Bone[] bones;
 	State[][] states;
 	Transform[] pose, modelPose;
+	float[] modelScale;
 	bool[] posed, modelKnown;
 	Transform basis;
 	float accumulated;
@@ -62,6 +63,7 @@ public sealed class UmaSpringBones : Component
 			pose = new Transform[bones.Length];
 			posed = new bool[bones.Length];
 			modelPose = new Transform[bones.Length];
+			modelScale = new float[bones.Length];
 			modelKnown = new bool[bones.Length];
 			initialized = false;
 		}
@@ -71,6 +73,23 @@ public sealed class UmaSpringBones : Component
 		Array.Clear( modelKnown );
 		basis = Renderer.WorldTransform.WithScale( 1 );
 		float scale = Renderer.WorldScale.x;
+
+		// A copy bone-merged onto another body of the same model, like an overlay layer, takes that body's swing this
+		// frame instead of swinging on its own: merging alone would put it a frame behind.
+		if ( Renderer.BoneMergeTarget is { } target && target.Model == current
+			&& target.GetComponent<UmaSpringBones>() is { Active: true, posed: not null } source && source.model == current )
+		{
+			foreach ( var chain in rig.Chains )
+			{
+				if ( Hidden( chain[0].Parent ) ) continue;
+				foreach ( var link in chain )
+					if ( source.posed[link.Bone] ) Set( link.Bone, source.pose[link.Bone] );
+			}
+			foreach ( var follower in rig.Followers )
+				if ( posed[follower.Parent] && source.posed[follower.Bone] ) Set( follower.Bone, source.pose[follower.Bone] );
+			return;
+		}
+
 		if ( !initialized ) Reset( scale );
 
 		var hip = rig.Hip >= 0 ? Read( rig.Hip ).Position : WorldPosition;
@@ -91,7 +110,10 @@ public sealed class UmaSpringBones : Component
 		{
 			var chain = rig.Chains[c];
 			var state = states[c];
-			for ( int s = 0; s < steps; s++ ) Solve( chain, state, scale, moveRate );
+			// Parts can be hidden by scaling their bones to nothing: their chains stay hidden with them.
+			if ( Hidden( chain[0].Parent ) ) continue;
+			var panel = rig.Panels[c];
+			for ( int s = 0; s < steps; s++ ) Solve( chain, state, scale, moveRate, panel );
 			if ( steps == 0 ) Follow( chain, state );
 			Write( chain, state );
 		}
@@ -139,12 +161,14 @@ public sealed class UmaSpringBones : Component
 	}
 
 	/// <summary>One 60 Hz step of a chain, as CySpringSolver.SolveChain and SolveBone do it.</summary>
-	void Solve( SpringRig.Link[] chain, State[] state, float scale, float moveRate )
+	void Solve( SpringRig.Link[] chain, State[] state, float scale, float moveRate, SpringRig.Panel panel )
 	{
 		var parent = Read( chain[0].Parent );
 		var parentRotation = parent.Rotation;
 		var self = parent.PointToWorld( chain[0].InitOffset * scale );
 		float units = Meters * scale;
+		bool kneePlane = panel is not null && KneePlane( chain, panel, parentRotation, self, scale, out kneeNormal );
+		var kneeOrigin = self;
 
 		for ( int i = 0; i < chain.Length; i++ )
 		{
@@ -187,6 +211,14 @@ public sealed class UmaSpringBones : Component
 			p = self + (p - self).Normal * length;
 			p = Collide( link, p, self, length, scale );
 
+			// A skirt panel stays in front of the plane its legs open it to.
+			if ( kneePlane )
+			{
+				float radius = link.CollisionRadius * scale;
+				float h = Vector3.Dot( p - kneeOrigin, kneeNormal );
+				if ( h < radius ) p = self + (p + kneeNormal * (radius - h) - self).Normal * length;
+			}
+
 			var direction = (p - self).Normal;
 			var final = FromTo( aim, direction ) * rest;
 			if ( link.IsLimit )
@@ -200,6 +232,99 @@ public sealed class UmaSpringBones : Component
 			parentRotation = final;
 			self = p;
 		}
+	}
+
+	Vector3 kneeNormal;
+
+	/// <summary>
+	/// A skirt panel's knee plane, as CySpringSolver.ApplyKneePlane makes it: the panel opens about its root by the
+	/// largest angle any checked knee or ankle needs to stay outside it, and its bones keep in front of the opened plane.
+	/// Worked in Unity's axes, which the model mirrors, so each turn goes the way the game's does.
+	/// </summary>
+	bool KneePlane( SpringRig.Link[] chain, SpringRig.Panel panel, Rotation parentRotation, Vector3 root, float scale, out Vector3 normal )
+	{
+		normal = default;
+		var legs = rig.SkirtLegs;
+		var rest = parentRotation * chain[0].InitLocal;
+		// The panel at rest: its root, its first child, its face (the bone's Unity up) and the axis it opens about (Unity left).
+		var child = Unity( root + rest * chain[1].InitOffset * scale );
+		var up = Unity( rest * Vector3.Up );
+		var axis = Unity( rest * Vector3.Left );
+		var origin = Unity( root );
+		var center = Unity( Read( legs.Center ).Position );
+
+		float evaluation = -360;
+		void Joint( int bone, float radius )
+		{
+			if ( bone < 0 || Hidden( bone ) ) return;
+			EvaluateJoint( ref evaluation, up, axis, origin, child, Unity( Read( bone ).Position ), radius * scale, legs.InfluenceAngle, legs.InfluenceMaxAngle, center );
+		}
+		if ( panel.Left ) { Joint( legs.KneeL, legs.KneeRadius ); Joint( legs.AnkleL, legs.AnkleRadius ); }
+		if ( panel.Right ) { Joint( legs.KneeR, legs.KneeRadius ); Joint( legs.AnkleR, legs.AnkleRadius ); }
+		if ( !(evaluation > -360) ) return false;
+
+		var turned = System.Numerics.Vector3.Transform( up, AxisAngle( axis, evaluation - panel.OffsetAngle ) );
+		normal = new Vector3( turned.Z, -turned.X, turned.Y );
+		return true;
+	}
+
+	/// <summary>An s&amp;box vector in Unity's axes (the inverse of the model's (z, -x, y)), keeping its units.</summary>
+	static System.Numerics.Vector3 Unity( Vector3 v ) => new( -v.y, v.z, v.x );
+
+	static System.Numerics.Quaternion AxisAngle( System.Numerics.Vector3 axis, float degrees )
+	{
+		float half = degrees * MathF.PI / 360;
+		float sin = MathF.Sin( half );
+		return new System.Numerics.Quaternion( axis.X * sin, axis.Y * sin, axis.Z * sin, MathF.Cos( half ) );
+	}
+
+	/// <summary>
+	/// CySpringSolver.EvaluateJoint: raises <paramref name="evaluation"/> to the angle that opens the panel until the
+	/// joint's sphere touches it, weighted down for a joint far round the hips from the panel. A joint behind the panel
+	/// gives a negative angle.
+	/// </summary>
+	static void EvaluateJoint( ref float evaluation, System.Numerics.Vector3 n, System.Numerics.Vector3 a, System.Numerics.Vector3 root,
+		System.Numerics.Vector3 child, System.Numerics.Vector3 joint, float radius, float influenceAngle, float influenceMaxAngle, System.Numerics.Vector3 center )
+	{
+		const float Epsilon = 1.1920929e-07f;
+		var d = joint - root;
+		float height = System.Numerics.Vector3.Dot( joint - child, n ) + radius;
+
+		float distSq = d.LengthSquared();
+		float dist = MathF.Sqrt( distSq );
+		float tangent = MathF.Sqrt( distSq - radius * radius );
+		float along = tangent / dist * tangent;
+		float side = radius / dist * tangent;
+		var e = System.Numerics.Vector3.Cross( a, d );
+		float eLength = e.Length();
+
+		var panel = child - root;
+		var direction = panel / panel.Length();
+		float proj = System.Numerics.Vector3.Dot( d / dist * along + e / eLength * side, direction );
+
+		float angle;
+		var v = proj * direction + height * n;
+		float vLength = v.Length();
+		if ( vLength < Epsilon ) angle = 0;
+		else angle = (float)(Math.Acos( System.Numerics.Vector3.Dot( v, direction ) / vLength ) * 180 / Math.PI);
+
+		if ( height < 0 ) angle = -angle;
+		else
+		{
+			var turned = System.Numerics.Vector3.Transform( panel, AxisAngle( a, angle ) );
+			var toJoint = joint - center;
+			var toPanel = turned + root - center;
+			float cos = System.Numerics.Vector3.Dot( toPanel / toPanel.Length(), toJoint / toJoint.Length() );
+			float influence = (float)(Math.Acos( cos ) * 180 / Math.PI);
+			if ( influence > influenceMaxAngle )
+			{
+				if ( evaluation < 0 ) evaluation = 0;
+				return;
+			}
+			if ( influence > influenceAngle ) angle *= 1 - (influence - influenceAngle) / (influenceMaxAngle - influenceAngle);
+		}
+
+		if ( angle > evaluation ) evaluation = angle;
 	}
 
 	/// <summary>Between steps the chain keeps its swing but moves with the body.</summary>
@@ -374,11 +499,24 @@ public sealed class UmaSpringBones : Component
 		if ( modelKnown[bone] ) return modelPose[bone];
 		var data = bones[bone];
 		if ( !Renderer.TryGetBoneTransformLocal( data.Name, out var local ) ) local = data.LocalTransform;
-		local = local.WithScale( 1 );
-		var result = data.Parent is { } parent ? ModelSpace( parent.Index ).ToWorld( local ) : local;
+		// Composed with scale, for bodies that show only one part: one shrinks its root to nothing and scales the part it keeps back up,
+		// moving that part's offsets with it. The pose is kept unscaled and the scale beside it.
+		var result = data.Parent is { } parent ? ModelSpace( parent.Index ).WithScale( modelScale[parent.Index] ).ToWorld( local ) : local;
+		modelScale[bone] = result.Scale.x;
+		result = result.WithScale( 1 );
 		modelPose[bone] = result;
 		modelKnown[bone] = true;
 		return result;
+	}
+
+	/// <summary>
+	/// Whether the bone is scaled to (next to) nothing, as a hidden part is, at 0.001. Only for bones this
+	/// component doesn't write: a written bone's local scale is measured against what was written over it last frame.
+	/// </summary>
+	bool Hidden( int bone )
+	{
+		ModelSpace( bone );
+		return MathF.Abs( modelScale[bone] ) < 0.01f;
 	}
 
 	void Set( int bone, Transform world )
@@ -428,8 +566,12 @@ internal sealed class UmaSpringSystem : GameObjectSystem<UmaSpringSystem>
 			}
 		}
 
+		// Bodies first, then the copies bone-merged onto them, which take their swing.
 		float delta = Time.Delta;
-		foreach ( var springs in Scene.GetAllComponents<UmaSpringBones>() )
-			if ( springs.Active ) springs.Tick( delta );
+		var all = Scene.GetAllComponents<UmaSpringBones>().Where( s => s.Active ).ToList();
+		foreach ( var springs in all )
+			if ( !springs.Renderer.IsValid() || !springs.Renderer.BoneMergeTarget.IsValid() ) springs.Tick( delta );
+		foreach ( var springs in all )
+			if ( springs.Renderer.IsValid() && springs.Renderer.BoneMergeTarget.IsValid() ) springs.Tick( delta );
 	}
 }

@@ -15,10 +15,12 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 	const string Scientist = "Sandbox.Npcs.Scientist.ScientistNpc";
 
 	/// <summary>
-	/// The sandbox scientist's speeds, so she keeps up with a player she follows: a follower that falls far behind for a
-	/// few seconds gives up. Her clips play faster to match (<see cref="CharacterGraph"/>).
+	/// She walks at the sandbox scientist's pace, and runs at about the pace of her race sprint, which covers some 270
+	/// inches a second, so the clip doesn't play slowed down; that also keeps her up with a player she follows, as a
+	/// follower that falls far behind for a few seconds gives up. Her clips play faster or slower to match
+	/// (<see cref="CharacterGraph"/>).
 	/// </summary>
-	internal const float WalkSpeed = 85, RunSpeed = 190;
+	internal const float WalkSpeed = 85, RunSpeed = 280;
 
 	PrefabFile prefab;
 
@@ -41,7 +43,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			agent.Height = height;
 			agent.Radius = 14;
 			agent.MaxSpeed = 120;
-			agent.Acceleration = 250;
+			agent.Acceleration = 400;
 			agent.Separation = 0.25f;
 			agent.UpdatePosition = true;
 			agent.UpdateRotation = false;
@@ -51,6 +53,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			renderer.Model = character;
 			// Shots land on the model's hitboxes while she's alive; the ragdoll takes them once she isn't.
 			body.AddComponent<ModelHitboxes>().Renderer = renderer;
+			AddRagdollBones( body, character );
 
 			var npc = CreateBehaviour( root );
 			npc.Renderer = renderer;
@@ -99,6 +102,29 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			thumbnail.AddComponent<ThumbnailCamera>().FieldOfView = 15;
 		}
 		return prefab = builder.Create() ?? throw new InvalidOperationException( $"{Path}: could not create the NPC prefab." );
+	}
+
+	/// <summary>
+	/// Bone objects for the bones the ragdoll's bodies ride on, and their ancestors, saved in the prefab as the sandbox's
+	/// citizen NPCs have theirs. Without them the engine makes them when she dies, as each peer's own (NotNetworked), and
+	/// code that copies part of the ragdoll can leave such objects out, so the copy misses the bones below its top body.
+	/// </summary>
+	static void AddRagdollBones( GameObject body, Model character )
+	{
+		var keep = new HashSet<BoneCollection.Bone>();
+		foreach ( var bone in character.Bones.AllBones.Where( b => Ragdoll.Bodies.Contains( b.Name ) ) )
+			for ( var b = bone; b is not null && keep.Add( b ); b = b.Parent ) { }
+
+		var objects = new Dictionary<BoneCollection.Bone, GameObject>();
+		// AllBones lists parents before children.
+		foreach ( var bone in character.Bones.AllBones.Where( keep.Contains ) )
+		{
+			var parent = bone.Parent is null ? body : objects[bone.Parent];
+			var go = new GameObject( parent, true, bone.Name );
+			go.Flags |= GameObjectFlags.Bone;
+			go.LocalTransform = bone.Parent is null ? bone.LocalTransform : bone.Parent.LocalTransform.ToLocal( bone.LocalTransform );
+			objects[bone] = go;
+		}
 	}
 
 	/// <summary>The sandbox's scientist by its type name; a wanderer where the running game doesn't have it.</summary>

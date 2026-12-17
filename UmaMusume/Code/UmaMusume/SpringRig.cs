@@ -57,7 +57,30 @@ internal sealed class SpringRig
 		public Transform Local;
 	}
 
+	/// <summary>
+	/// The game's skirt setup (SkirtController): legs the skirt's panels open around, so a stride lifts the skirt instead
+	/// of passing through it.
+	/// </summary>
+	internal sealed class Skirt
+	{
+		public int Center = -1, KneeL = -1, KneeR = -1, AnkleL = -1, AnkleR = -1;
+		/// <summary>Inches, at the model's scale.</summary>
+		public float KneeRadius, AnkleRadius;
+		/// <summary>A leg further than this many degrees round the hips from a panel pushes it less, past the max not at all.</summary>
+		public float InfluenceAngle, InfluenceMaxAngle;
+	}
+
+	/// <summary>A skirt panel: the chain it opens, which legs it checks, and the angle its tip sits off its root.</summary>
+	internal sealed class Panel
+	{
+		public bool Left, Right;
+		public float OffsetAngle;
+	}
+
 	public List<Link[]> Chains { get; } = [];
+	/// <summary>The skirt panel each chain is, by chain; null for chains that aren't one.</summary>
+	public List<Panel> Panels { get; } = [];
+	public Skirt SkirtLegs;
 	public List<Collider> Colliders { get; } = [];
 	/// <summary>Bones below a simulated bone that aren't simulated themselves, parents first: they keep their bind offset.</summary>
 	public List<Follower> Followers { get; } = [];
@@ -96,6 +119,23 @@ internal sealed class SpringRig
 		yield return Cloth( body, "_bust_cloth00" );
 		if ( head is not null ) yield return Cloth( head, "_cloth00" );
 		if ( tail is not null ) yield return Cloth( tail, "_cloth00" );
+	}
+
+	/// <summary>The skirt setups beside a costume's body (<c>clothes/ast_bdy*_skirt0n</c>) that are downloaded, as their fields.</summary>
+	public static List<ScriptFields> ReadSkirts( Mount mount, string body )
+	{
+		var skirts = new List<ScriptFields>();
+		int slash = body.LastIndexOf( '/' );
+		var name = body[(slash + 1)..];
+		if ( !name.StartsWith( "pfb_" ) ) return skirts;
+		for ( int i = 0; i < 3; i++ )
+		{
+			var bundle = $"{body[..slash]}/clothes/ast_{name[4..]}_skirt{i:00}";
+			if ( !mount.IsAvailable( bundle ) ) continue;
+			foreach ( var behaviour in mount.Data.All( bundle, ClassId.MonoBehaviour ).Select( b => b.ReadFields() ).Where( f => f is not null ) )
+				if ( behaviour.List( "_skirtBone" ) is not null ) skirts.Add( behaviour );
+		}
+		return skirts;
 	}
 
 	/// <summary>The CySpringDataContainers of the bundles that are downloaded, as their fields.</summary>
@@ -153,7 +193,9 @@ internal sealed class SpringRig
 	/// <param name="remap">Model bone by Unity bone, -1 where the model left it out.</param>
 	/// <param name="parents">Model parent by model bone.</param>
 	/// <param name="bind">Model-space bind pose by model bone.</param>
-	public static SpringRig Build( CharacterAssembler assembler, List<ScriptFields> containers, int[] remap, IReadOnlyList<int> parents, IReadOnlyList<Transform> bind )
+	/// <param name="skirts">The costume's skirt setups (<see cref="ReadSkirts"/>): the one that fits most chains is used.</param>
+	/// <param name="character">The character's id, for her own knee and ankle sizes where the skirt overrides them.</param>
+	public static SpringRig Build( CharacterAssembler assembler, List<ScriptFields> containers, List<ScriptFields> skirts, int character, int[] remap, IReadOnlyList<int> parents, IReadOnlyList<Transform> bind )
 	{
 		var rig = new SpringRig();
 		if ( containers.Count == 0 ) return rig;
@@ -290,7 +332,96 @@ internal sealed class SpringRig
 		}
 
 		rig.Hip = ModelBone( "Hip" );
+		foreach ( var _ in rig.Chains ) rig.Panels.Add( null );
+		AddSkirt( rig, skirts, character, ModelBone, n => assembler.FindBone( n ?? "" ) is var u and >= 0 ? LossyY( assembler.Bones[u].World ) : 1, bind );
 		return rig;
+	}
+
+	/// <summary>
+	/// Links the skirt's panels to the chains they open, as SkirtController.CreateLinkCySpring does: a panel is the chain
+	/// whose first two bones are its root and child.
+	/// </summary>
+	static void AddSkirt( SpringRig rig, List<ScriptFields> skirts, int character, Func<string, int> modelBone, Func<string, float> lossyY, IReadOnlyList<Transform> bind )
+	{
+		int Chain( ScriptFields element )
+		{
+			int root = modelBone( element.String( "_rootBoneName" ) ), child = modelBone( element.String( "_childBoneName" ) );
+			if ( root < 0 || child < 0 ) return -1;
+			return rig.Chains.FindIndex( c => c.Length > 1 && c[0].Bone == root && c[1].Bone == child );
+		}
+
+		// The setup that fits the most chains, as UmaViewer picks between a costume's.
+		ScriptFields skirt = null;
+		int best = 0;
+		foreach ( var candidate in skirts )
+		{
+			int fits = (candidate.List( "_skirtBone" ) ?? Array.Empty<object>()).Cast<ScriptFields>().Count( e => Chain( e ) >= 0 );
+			if ( fits > best ) { best = fits; skirt = candidate; }
+		}
+		if ( skirt is null ) return;
+
+		float knee = skirt.Float( "_kneeColliderRadius" ), ankle = skirt.Float( "_ankleColliderRadius" );
+		foreach ( ScriptFields over in skirt.List( "OverrideCollisionList" ) ?? Array.Empty<object>() )
+		{
+			if ( over.Int( "CharaId" ) != character ) continue;
+			knee = over.Float( "KneeCollisionSize" );
+			ankle = over.Float( "AnkleCollisionSize" );
+		}
+
+		var legs = new Skirt
+		{
+			Center = modelBone( skirt.String( "_centerBoneName" ) ),
+			KneeL = modelBone( skirt.String( "_kneeLBoneName" ) ),
+			KneeR = modelBone( skirt.String( "_kneeRBoneName" ) ),
+			AnkleL = modelBone( skirt.String( "_ankleLBoneName" ) ),
+			AnkleR = modelBone( skirt.String( "_ankleRBoneName" ) ),
+			InfluenceAngle = skirt.Float( "_influenceAngle" ),
+			InfluenceMaxAngle = skirt.Float( "_influenceMaxAngle" ),
+		};
+		// The game scales the sizes with the body; the model's bones carry its scale.
+		float scale = lossyY( skirt.String( "_centerBoneName" ) ) * Scale;
+		legs.KneeRadius = knee * scale;
+		legs.AnkleRadius = ankle * scale;
+		if ( legs.Center < 0 ) return;
+
+		bool endNode = skirt.Bool( "IsOffsetAngleTargetEndNode" );
+		foreach ( ScriptFields element in skirt.List( "_skirtBone" ) ?? Array.Empty<object>() )
+		{
+			int c = Chain( element );
+			if ( c < 0 || rig.Panels[c] is not null ) continue;
+			rig.Panels[c] = new Panel
+			{
+				Left = element.Bool( "_isCheckLeftLeg" ),
+				Right = element.Bool( "_isCheckRightLeg" ),
+				OffsetAngle = OffsetAngle( rig.Chains[c], endNode, bind ),
+			};
+		}
+		if ( rig.Panels.Any( p => p is not null ) ) rig.SkirtLegs = legs;
+	}
+
+	/// <summary>
+	/// How far a panel's plane sits behind its bones, so their collision radius clears a leg (SkirtController.CalcSkirtOffsetAngle):
+	/// the angle a bone's radius covers seen from the root, for the end bone or the widest.
+	/// </summary>
+	static float OffsetAngle( Link[] chain, bool endNode, IReadOnlyList<Transform> bind )
+	{
+		var root = bind[chain[0].Bone].Position;
+		float Angle( Link radius, Link bone )
+		{
+			float d = (bind[bone.Bone].Position - root).Length;
+			return d > 0.0001f ? MathF.Asin( Math.Clamp( radius.CollisionRadius / d, -1, 1 ) ) : 0;
+		}
+
+		float max = Angle( chain[0], chain[1] );
+		if ( endNode )
+		{
+			if ( chain.Length > 2 ) max = Angle( chain[^2], chain[^1] );
+		}
+		else
+		{
+			for ( int i = 2; i < chain.Length; i++ ) max = MathF.Max( max, Angle( chain[i - 1], chain[i] ) );
+		}
+		return max * 180 / MathF.PI;
 	}
 
 	static bool IsAncestor( IReadOnlyList<int> parents, int ancestor, int bone )
