@@ -238,7 +238,8 @@ internal sealed class CharacterAssembler
 		Parts.Add( part );
 	}
 
-	void MarkUsed( int bone )
+	/// <summary>Keeps <paramref name="bone"/> and its ancestors in the model, whether or not they skin anything.</summary>
+	public void MarkUsed( int bone )
 	{
 		while ( bone >= 0 && !Bones[bone].Used )
 		{

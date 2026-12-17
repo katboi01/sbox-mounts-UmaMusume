@@ -3,14 +3,11 @@
 #include "sbox/pass.slangh"
 #include "sbox/common_features.slangh"
 
-// The game multiplies its cheek blush over the face, white leaving it unchanged. Multiplying reads the colour
-// already drawn, which not every render path has, so this alpha blends a colour that tints skin about the same.
-Feature( F_BLUSH, 0..1, "Blush" );
 // The game's eye: highlight layers on the second UV set.
 Feature( F_EYE, 0..1, "Eye" );
 // The game's two-tone toon shading: its painted shadow colour where the surface turns from the light.
 Feature( F_TOON, 0..1, "Toon" );
-FeatureRule( Allow1( F_BLUSH, F_EYE, F_TOON ), "One material type" );
+FeatureRule( Allow1( F_EYE, F_TOON ), "One material type" );
 
 Mode( Forward );
 Mode( Depth, S_MODE_DEPTH );
@@ -40,21 +37,12 @@ struct PixelInput
 #endif
 
 #if ( PROGRAM == VFX_PROGRAM_PS )
-StaticCombo( S_BLUSH, F_BLUSH, Sys( ALL ) );
 StaticCombo( S_EYE, F_EYE, Sys( ALL ) );
 StaticCombo( S_TOON, F_TOON, Sys( ALL ) );
 #include "sbox/pixel.slangh"
 #include "sbox/classes/light.slangh"
 #include "sbox/classes/ambient_light.slangh"
 #include "sbox/classes/fog.slangh"
-
-#if S_BLUSH
-	BoolAttribute( translucent, true );
-	RenderState( BlendEnable, true );
-	RenderState( SrcBlend, SRC_ALPHA );
-	RenderState( DstBlend, INV_SRC_ALPHA );
-	RenderState( DepthWriteEnable, false );
-#endif
 
 SamplerState g_sColor < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
 CreateInputTexture2D( Color, Srgb, 8, "None", "_color", ",0/,0/0", Default4( 1, 1, 1, 1 ) );
@@ -152,14 +140,7 @@ DecalLayer GatherDecals( PixelInput i, float3 normal )
 	float2 uvMain = i.vTextureCoords.xy;
 	float3 albedo = g_tColor.Sample( g_sColor, uvMain ).rgb * g_vColorTint;
 	float3 normal = normalize( i.vNormalWs );
-	// The blush is a translucent tint over the face, which takes the decals itself.
-	DecalLayer decalLayer;
-	decalLayer.Scale = 1;
-	decalLayer.Offset = 0;
-	decalLayer.Normal = normal;
-	#if !S_BLUSH
-		decalLayer = GatherDecals( i, normal );
-	#endif
+	DecalLayer decalLayer = GatherDecals( i, normal );
 	albedo = albedo * decalLayer.Scale + decalLayer.Offset;
 	normal = decalLayer.Normal;
 	#if S_TOON
@@ -170,7 +151,7 @@ DecalLayer GatherDecals( PixelInput i, float3 normal )
 		shadow = shadow * decalLayer.Scale + decalLayer.Offset;
 		return float4( ApplyFog( i, albedo * light.Lit + shadow * light.Shade ), 1 );
 	#else
-		// Eyes, brows and blush take the light softly, with no hard terminator across them.
+		// Eyes and brows take the light softly, with no hard terminator across them.
 		ToonLight light = GatherLight( i, normal, 1, -1, 1 );
 		float3 total = light.Lit + light.Shade;
 		float3 color = albedo;
@@ -179,13 +160,6 @@ DecalLayer GatherDecals( PixelInput i, float3 normal )
 			color += ( g_tHigh0.Sample( g_sColor, uv ).r * g_flHigh0Strength > g_flHighLimit ? 1.0 : 0.0 )
 				+ ( g_tHigh1.Sample( g_sColor, uv ).r * g_flHigh1Strength > g_flHighLimit ? 1.0 : 0.0 );
 			color = saturate( color );
-		#endif
-		#if S_BLUSH
-			// Multiplying by color darkens each channel by up to 1 - min(color); blending that much of the colour that
-			// remains once the white is taken out tints a light surface the same way.
-			float opacity = 1 - min( color.r, min( color.g, color.b ) );
-			if ( opacity < 0.002 ) discard;
-			return float4( ApplyFog( i, saturate( ( color - ( 1 - opacity ) ) / opacity ) * total ), opacity );
 		#endif
 		return float4( ApplyFog( i, color * total ), 1 );
 	#endif
