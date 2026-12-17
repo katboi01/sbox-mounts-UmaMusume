@@ -1,3 +1,50 @@
+# Uma Musume Global mount
+
+An s&box mount for the Steam release of [Umamusume: Pretty Derby](https://store.steampowered.com/app/3224770) (ident `umamusume`). It is its own s&box project in [`UmaMusume/`](UmaMusume/).
+
+Uma Musume downloads its assets after it is installed: launch it and finish the asset download (initial download is required, full download is recommended), then **close the game** before mounting, as both games can't access the character database at the same time.
+
+| Feature | State | Notes |
+| --- | --- | --- |
+| Characters | ✅ | A model per downloaded costume with toon materials, facial expressions for the face poser, eye and finger posing, ragdolls and hitboxes. Each is also an NPC that idles, walks, jogs and sprints using the game's motions |
+| Physics | ⚠️ | Hair, skirt, tail and bust spring bones with the game's body colliders. No wind, no skirt-to-knee pushing and no collision with the world. Admins can turn it off with `uma.spring_bones 0` |
+| Maps | ⚠️ | Racecourses with collision and a spawn point, in their spring, sunny, daytime setup |
+| Props | 📝 | To do |
+| Game version | ⚠️ | Global (English) release only. The Japanese release isn't supported |
+
+### Installing a release
+
+1. Install Uma Musume from Steam, launch it, finish the asset download and close it.
+2. Extract `UmaMusume.zip` into the `mounts` folder of s&box, so that you get `sbox\mounts\UmaMusume\package.local.umamusume.dll`. Steam keeps s&box in `steamapps\common\sbox` of your Steam library: right-click s&box in Steam, then **Manage → Browse local files**.
+3. Start s&box and enable the **Uma Musume Global** mount.
+
+To update, delete the old `mounts\UmaMusume` folder first. To uninstall, delete it.
+
+### Building the mount
+
+1. Get the engine, which has the compiler: clone [sbox-public](https://github.com/Facepunch/sbox-public) and run its `Setup.bat` (needs Git and the .NET 11 SDK). This builds `ProjectBuild`, `ShaderCompiler` and `contentworker` into `game/bin/managed/`.
+2. Open PowerShell in the root of this repo and set your paths: replace the two placeholders with your own folders.
+
+```powershell
+$SboxPublic = "<path to sbox-public>"            # your engine checkout, for example C:\Code\sbox-public
+$SboxMounts = "<path to s&box>\mounts"           # Steam's s&box folder, for example C:\Program Files (x86)\Steam\steamapps\common\sbox\mounts
+$Repo = (Get-Location).Path                      # this repo
+```
+
+3. Build it, in the same PowerShell window. Each build replaces the `UmaMusume` folder it writes.
+
+To build into the Steam copy of s&box, `$SboxMounts\UmaMusume`:
+
+```powershell
+Push-Location $SboxPublic; dotnet run --project engine\Tools\SboxBuild\SboxBuild.csproj -- build-mount --project "$Repo\UmaMusume\.sbproj" --out "$SboxMounts"; Pop-Location
+```
+
+As a release, `Release\UmaMusume.zip` in this repo:
+
+```powershell
+Push-Location $SboxPublic; dotnet run --project engine\Tools\SboxBuild\SboxBuild.csproj -- build-mount --project "$Repo\UmaMusume\.sbproj" --out "$Repo\Release"; if ($?) { Compress-Archive -Path "$Repo\Release\UmaMusume" -DestinationPath "$Repo\Release\UmaMusume.zip" -Force }; Pop-Location
+```
+
 # sbox-mounts
 This is the home of the game mounts included with [s&box](https://sbox.game/).
 
@@ -8,7 +55,7 @@ See the full [Mount API docs](https://sbox.game/dev/doc/game-mounts/) to learn m
 
 ## Supported games
 
-**We support 57 of the 152,290 games released on Steam. Only 152,233 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
+**We support 58 of the 152,290 games released on Steam. Only 152,232 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
 
 ✅ supported · ⚠️ partial · ❌ not supported · ➖ not applicable · ❔ unverified
 
@@ -91,6 +138,7 @@ Games are ordered within each engine by the share of applicable features support
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Little Kitty, Big City](https://store.steampowered.com/app/1177980) | `littlekitty` | ✅ | ✅ | ➖ | ✅ | ✅ | ⚠️ | ✅ |
+| [Umamusume: Pretty Derby](https://store.steampowered.com/app/3224770) | `umamusume` | ⚠️ | ✅ | ➖ | ✅ | ⚠️ | ❌ | ✅ |
 | [Rust](https://store.steampowered.com/app/252490) | `rust` | ❌ | ❌ | ❌ | ⚠️ | ❔ | ❌ | ⚠️ |
 
 ### id Tech 1 (Doom engine)
