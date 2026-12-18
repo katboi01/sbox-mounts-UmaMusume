@@ -9,6 +9,8 @@ namespace UmaUnity.UmaMusume;
 /// hold type; here the arms are bent to the gun instead. The grip goes in the right hand's hold_R, the grip the game's
 /// hand props use. The barrel points where the NPC aims while its weapon is up, and down and across the body while it
 /// is lowered. The left hand holds the foregrip, or cups a pistol's grip. Both hands close around the gun.
+/// Her own idle can twist her far from where she faces, so the gun goes by her chest, which turns part of the way back,
+/// and the gun and elbows keep clear of her <see cref="TorsoShape"/>.
 /// Eases in and out, and lets go while the NPC is a ragdoll.
 /// </summary>
 [Title( "Uma Musume Weapon Pose" )]
@@ -34,12 +36,38 @@ public sealed class UmaWeaponPose : Component
 	/// <summary>How far the aim turns from the body before the body has turned to it, and how far up or down, in degrees.</summary>
 	const float MaxYaw = 60, MaxPitch = 60;
 
+	/// <summary>How far the chest may stay turned from the aim while armed, to the right, as one stands behind a gun, and to the left, in degrees.</summary>
+	const float ChestRight = 25, ChestLeft = 10;
+
+	/// <summary>How much room a gun and an arm need around their middle, in inches.</summary>
+	const float GunMargin = 1.3f, ArmMargin = 0.8f;
+
+	/// <summary>How far an elbow swings out to clear the body, in degrees. Much farther and it is level with the shoulder.</summary>
+	const float MostSwing = 30;
+
+	/// <summary>How far out the right hand goes to keep a gun off the body, as a share of the arm.</summary>
+	const float FarthestGrip = 0.9f;
+
+	/// <summary>How far out past the shoulder a long gun goes when the arm is too short to hold its stock off the chest, in inches.</summary>
+	const float FarthestOut = 3;
+
+	/// <summary>How much farther than it needs to the arm has to reach before the gun comes back in, in inches.</summary>
+	const float SpareRoom = 2;
+
 	[Property] public SkinnedModelRenderer Renderer { get; set; }
 
 	Model model;
 	Arm right, left;
-	float weight, raised;
+	float weight, raised, push, outward;
 	Vector3 aim;
+	TorsoShape torso;
+	int[] spine;
+	int[][] spineTrees;
+	int neck;
+	int[] neckTree;
+	Transform[] spineNow;
+	GameObject measured;
+	float stock;
 
 	static HashSet<string> MakeBones()
 	{
@@ -61,6 +89,8 @@ public sealed class UmaWeaponPose : Component
 		/// <summary>Where in the hand the grip sits.</summary>
 		public Vector3 Hold;
 		public bool IsRight;
+		/// <summary>How far the elbow is swung out from where it would hang, to clear the body, in degrees.</summary>
+		public float Swing;
 	}
 
 	/// <summary>Before the springs, so sleeves and hair hanging from the arms follow them.</summary>
@@ -85,36 +115,57 @@ public sealed class UmaWeaponPose : Component
 		bool twoHanded = weapon.Handedness == BaseCombatWeapon.WeaponHandedness.Both;
 
 		var body = WorldRotation;
-		Vector3 forward = body.Forward, upward = body.Up, leftward = body.Left;
-		var shoulderR = scene.GetBoneWorldTransform( right.Upper ).Position;
-		var shoulderL = scene.GetBoneWorldTransform( left.Upper ).Position;
-		var middle = (shoulderR + shoulderL) / 2;
-		float reach = ArmLength( scene, right );
+		Vector3 Joint( int bone ) => scene.GetBoneWorldTransform( bone ).Position;
 
 		// Ready: pointed at what the NPC looks at, within reach of the body's turn.
-		var target = npc.Animation is { IsLooking: true } animation ? animation.CalculateLookPosition() : middle + forward * 1000;
+		var middle = (Joint( right.Upper ) + Joint( left.Upper )) / 2;
+		var target = npc.Animation is { IsLooking: true } animation ? animation.CalculateLookPosition() : middle + body.Forward * 1000;
 		var wanted = Clamp( (target - middle).Normal, body );
-		aim = aim == default ? wanted : Vector3.Slerp( aim, wanted, 1 - MathF.Exp( -FollowRate * delta ) ).Normal;
-		var aimUp = Perpendicular( upward, aim );
+		bool starting = aim == default;
+		aim = starting ? wanted : Vector3.Slerp( aim, wanted, 1 - MathF.Exp( -FollowRate * delta ) ).Normal;
+		float r = raised * raised * (3 - 2 * raised);
+
+		TurnChest( scene, body, Vector3.Lerp( body.Forward, aim, r ) );
+		for ( int i = 0; i < spine.Length; i++ ) spineNow[i] = scene.GetBoneWorldTransform( spine[i] );
+
+		var shoulderR = Joint( right.Upper );
+		var shoulderL = Joint( left.Upper );
+		middle = (shoulderR + shoulderL) / 2;
+		float reach = ArmLength( scene, right );
+		// The way the chest faces, leaning half as far as it does.
+		var leftward = (shoulderL - shoulderR).Normal;
+		var upward = Perpendicular( ((Joint( neck ) - Joint( spine[0] )).Normal + body.Up).Normal, leftward );
+		var forward = Vector3.Cross( leftward, upward );
+
+		var aimUp = Perpendicular( body.Up, aim );
 		var aimLeft = Vector3.Cross( aimUp, aim );
 		Vector3 readyGrip = pistol
 			? middle + aim * (reach * 0.8f) - aimUp * (reach * 0.08f)
-			: shoulderR + aim * (reach * 0.3f) - aimUp * (reach * 0.25f) + aimLeft * (reach * 0.08f);
+			: shoulderR + aim * (reach * 0.3f) - aimUp * (reach * 0.08f) - aimLeft * outward;
 
 		// Lowered: pointed down in front, a long gun across the body.
-		var low = (forward * MathF.Cos( (pistol ? 50 : 40) * MathF.PI / 180 ) - upward * MathF.Sin( (pistol ? 50 : 40) * MathF.PI / 180 )).Normal;
-		if ( !pistol ) low = (low + leftward * 0.3f).Normal;
+		var low = (pistol ? forward * 0.64f - upward * 0.77f : forward * 0.6f - upward * 0.7f + leftward * 0.4f).Normal;
 		Vector3 lowGrip = pistol
 			? middle + forward * (reach * 0.45f) - upward * (reach * 0.45f)
 			: shoulderR + forward * (reach * 0.3f) - upward * (reach * 0.45f) + leftward * (reach * 0.15f);
 
-		float r = raised * raised * (3 - 2 * raised);
-		var gun = Rotation.Slerp( Rotation.LookAt( low, Perpendicular( upward, low ) ), Rotation.LookAt( aim, aimUp ), r );
+		var gun = Rotation.Slerp( Rotation.LookAt( low, Perpendicular( body.Up, low ) ), Rotation.LookAt( aim, aimUp ), r );
 		var grip = Vector3.Lerp( lowGrip, readyGrip, r );
+
+		float follow = starting ? 1 : 1 - MathF.Exp( -FollowRate * delta );
+		float clear = Clearance( grip, gun, forward, weapon.WorldModel );
+		push += (clear - push) * follow;
+		float room = Room( grip - shoulderR, forward, reach * FarthestGrip );
+		grip += forward * MathF.Min( push, room );
+		// What the arm can't hold the stock off the chest by, it goes round it, out past the shoulder.
+		// It comes back once there is room to spare, with enough between the two for it to rest.
+		float missing = pistol ? -FarthestOut : clear - room;
+		float shift = missing > 0 ? missing : MathF.Min( missing + SpareRoom, 0 );
+		outward = Math.Clamp( outward + shift * follow * 0.25f, 0, FarthestOut );
 
 		// The right hand takes the grip; the gun goes where the hand ends up, so it stays in the hand while fading.
 		var pole = -upward + -leftward * 0.7f - forward * 0.3f;
-		var (handPosition, handRotation) = Reach( scene, right, grip, gun, pole );
+		var (handPosition, handRotation) = Reach( scene, right, grip, gun, pole, delta );
 		gun = handRotation * right.Grip;
 		grip = handPosition + handRotation * right.Hold;
 		weapon.WorldModel.WorldTransform = new Transform( grip, gun );
@@ -124,15 +175,93 @@ public sealed class UmaWeaponPose : Component
 			// The foregrip from below and beside, or round the right hand on a pistol's grip.
 			float along = hold.Contains( "smg" ) ? 8 : hold.Contains( "shotgun" ) ? 12 : 10;
 			var support = pistol ? new Vector3( 0.3f, 1.0f, -1.2f ) : new Vector3( along, 0.8f, 1.5f );
-			Reach( scene, left, grip + gun * support, gun, -upward + leftward * 0.5f - forward * 0.3f );
+			// No farther along a long gun than the arm reaches.
+			for ( ; !pistol && support.x > 4 && (grip + gun * support - shoulderL).Length > reach; support.x -= 0.25f ) { }
+			Reach( scene, left, grip + gun * support, gun, -upward + leftward * 0.5f - forward * 0.3f, delta );
 		}
+	}
+
+	/// <summary>
+	/// Turns the chest toward a direction, as far as <see cref="ChestRight"/> and <see cref="ChestLeft"/> of it, a third
+	/// in each joint of the back. The neck turns back, so the head stays as it was.
+	/// </summary>
+	void TurnChest( SceneModel scene, Rotation body, Vector3 toward )
+	{
+		var across = body.Inverse * (scene.GetBoneWorldTransform( left.Upper ).Position - scene.GetBoneWorldTransform( right.Upper ).Position);
+		var to = body.Inverse * toward;
+		float yaw = (MathF.Atan2( -across.x, across.y ) - MathF.Atan2( to.y, to.x )) * 180 / MathF.PI;
+		yaw -= MathF.Round( yaw / 360 ) * 360;
+		float turn = (Math.Clamp( yaw, -ChestRight, ChestLeft ) - yaw) * weight;
+		if ( MathF.Abs( turn ) < 0.01f ) return;
+
+		var step = Rotation.FromAxis( body.Up, turn / (spine.Length - 1) );
+		for ( int i = 1; i < spine.Length; i++ )
+			Turn( scene, spineTrees[i], scene.GetBoneWorldTransform( spine[i] ).Position, step );
+		Turn( scene, neckTree, scene.GetBoneWorldTransform( neck ).Position, Rotation.FromAxis( body.Up, -turn ) );
+	}
+
+	/// <summary>How far forward a gun held here has to move for it and the hand on its grip to be in front of the torso.</summary>
+	float Clearance( Vector3 grip, Rotation gun, Vector3 forward, GameObject worldModel )
+	{
+		if ( torso is null ) return 0;
+		if ( measured != worldModel )
+		{
+			measured = worldModel;
+			stock = -3;
+			foreach ( var part in worldModel.GetComponentsInChildren<ModelRenderer>() )
+				if ( part.Model is { } shape )
+					stock = MathF.Min( stock, shape.Bounds.Transform( worldModel.WorldTransform.ToLocal( part.WorldTransform ) ).Mins.x );
+		}
+
+		float total = 0;
+		// Again from where it moved to, as the body is no flat wall.
+		for ( int pass = 0; pass < 3; pass++ )
+		{
+			float most = 0;
+			void Keep( Vector3 point ) =>
+				most = MathF.Max( most, torso.InFront( spineNow, grip + forward * total + gun * point, GunMargin ) );
+			for ( float x = stock; x < 12; x += 1.5f ) Keep( new Vector3( x, 0, 0.5f ) );
+			Keep( new Vector3( 0, 0, -3 ) );
+			Keep( new Vector3( -2.5f, 0, -1.5f ) );
+			if ( most < 0.05f ) break;
+			total += most;
+		}
+		return total;
+	}
+
+	/// <summary>How far a place can move along a direction before it is this far from the origin.</summary>
+	static float Room( Vector3 from, Vector3 direction, float farthest )
+	{
+		float along = Vector3.Dot( from, direction );
+		float rest = farthest * farthest - from.LengthSquared + along * along;
+		return rest > 0 ? MathF.Max( MathF.Sqrt( rest ) - along, 0 ) : 0;
+	}
+
+	/// <summary>
+	/// How far to swing an elbow out from where it hangs for the arm to clear the torso, in degrees: the least of the
+	/// turns that keep it out best.
+	/// </summary>
+	float ElbowSwing( Vector3 shoulder, Vector3 wrist, Vector3 n, Vector3 bend, float along, float outward, float side )
+	{
+		if ( torso is null ) return 0;
+		float best = 0, least = float.MaxValue;
+		for ( float angle = 0; angle <= MostSwing; angle += 5 )
+		{
+			var elbow = shoulder + n * along + Rotation.FromAxis( n, angle * side ) * bend * outward;
+			// What the turn itself costs, so that the elbow stays down where it only brushes loose cloth.
+			float cost = angle * angle * 0.003f;
+			for ( int i = 2; i <= 4; i++ ) cost += torso.Inside( spineNow, Vector3.Lerp( shoulder, elbow, i / 4f ), ArmMargin );
+			for ( int i = 1; i <= 4; i++ ) cost += torso.Inside( spineNow, Vector3.Lerp( elbow, wrist, i / 4f ), ArmMargin );
+			if ( cost < least ) (least, best) = (cost, angle);
+		}
+		return best;
 	}
 
 	/// <summary>
 	/// Bends an arm so that its hand holds a grip at this place and turn, faded by the weight, and closes the hand.
 	/// Returns where the hand ended up.
 	/// </summary>
-	(Vector3, Rotation) Reach( SceneModel scene, Arm arm, Vector3 grip, Rotation gun, Vector3 pole )
+	(Vector3, Rotation) Reach( SceneModel scene, Arm arm, Vector3 grip, Rotation gun, Vector3 pole, float delta )
 	{
 		var hand = scene.GetBoneWorldTransform( arm.Hand );
 		var rotation = Rotation.Slerp( hand.Rotation, gun * arm.Grip.Inverse, weight );
@@ -149,8 +278,12 @@ public sealed class UmaWeaponPose : Component
 		var bend = pole - n * Vector3.Dot( pole, n );
 		if ( bend.LengthSquared < 0.0001f ) bend = (elbow - shoulder) - n * Vector3.Dot( elbow - shoulder, n );
 		bend = bend.Normal;
-		var newElbow = shoulder + (n * cos + bend * MathF.Sqrt( 1 - cos * cos )) * a;
 		var newWrist = shoulder + n * d;
+		float sin = MathF.Sqrt( 1 - cos * cos );
+		float side = arm.IsRight ? -1 : 1;
+		arm.Swing += (ElbowSwing( shoulder, newWrist, n, bend, a * cos, a * sin, side ) - arm.Swing) * (1 - MathF.Exp( -FollowRate * delta ));
+		bend = Rotation.FromAxis( n, arm.Swing * side ) * bend;
+		var newElbow = shoulder + (n * cos + bend * sin) * a;
 
 		Turn( scene, arm.UpperTree, shoulder, FromTo( elbow - shoulder, newElbow - shoulder ) );
 		var turnedWrist = scene.GetBoneWorldTransform( arm.Hand ).Position;
@@ -218,13 +351,23 @@ public sealed class UmaWeaponPose : Component
 		if ( !Renderer.IsValid() || Renderer.Model is not { } current || Renderer.SceneModel is not { } sceneModel || !sceneModel.IsValid() ) return false;
 		if ( sceneModel.Model != current ) return false;
 		scene = sceneModel;
-		if ( current == model ) return right is not null && left is not null;
+		if ( current == model ) return right is not null && left is not null && spine is not null;
 
 		model = current;
 		weight = 0;
 		right = MakeArm( current.Bones, true );
 		left = MakeArm( current.Bones, false );
-		return right is not null && left is not null;
+		torso = TorsoShape.Find( current );
+		aim = default;
+		spine = null;
+		var joints = TorsoShape.Spine.Select( b => current.Bones.GetBone( b ) ).ToArray();
+		if ( right is null || left is null || joints.Any( j => j is null ) || current.Bones.GetBone( "neck_0" ) is not { } neckBone ) return false;
+		spine = joints.Select( j => j.Index ).ToArray();
+		spineTrees = joints.Select( j => Tree( current.Bones, j ) ).ToArray();
+		spineNow = new Transform[spine.Length];
+		neck = neckBone.Index;
+		neckTree = Tree( current.Bones, neckBone );
+		return true;
 	}
 
 	static Arm MakeArm( BoneCollection bones, bool isRight )

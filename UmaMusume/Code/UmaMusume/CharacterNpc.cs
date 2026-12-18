@@ -91,6 +91,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			animator.Renderer = renderer;
 			animator.GraphPath = $"{model.Path}/{CharacterGraph.FileName}";
 			root.AddComponent<UmaLook>().Renderer = renderer;
+			root.AddComponent<UmaWatchPlayers>();
 			root.AddComponent<UmaWeaponPose>().Renderer = renderer;
 
 			var physics = root.AddComponent<Rigidbody>();

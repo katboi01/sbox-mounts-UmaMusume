@@ -110,6 +110,7 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		EyeRig.Register( Path, EyeRig.Build( face, assembler, remap, parents, bindPose ) );
 		SpringRig.Register( Path, SpringRig.Build( assembler, springs, SpringRig.ReadSkirts( mount, Mount.BodyBundle( id, costume ) ), id, remap, parents, bindPose ) );
 		Ragdoll.Build( builder, poses );
+		TorsoShape.Register( Path, assembler, poses, p => Convert( p ) * Scale );
 
 		// Between the eyes, looking forward: where cameras and the face poser's portrait aim.
 		if ( eyes.Count == 2 && poses.TryGetValue( "head", out var headPose ) )
