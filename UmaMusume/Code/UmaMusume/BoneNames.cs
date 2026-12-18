@@ -7,7 +7,7 @@ namespace UmaUnity.UmaMusume;
 /// The game's bone names, renamed to the citizen's where s&amp;box tools and addons look bones up by name: the sandbox's
 /// finger poser finds hands as hand_L with finger_index_0_L and so on, the face poser frames the face from head, eye_L
 /// and eye_R, and other addons take a body with pelvis, spine_2 and head for a citizen and work on its limbs by the
-/// citizen's names.
+/// citizen's names. Weapons hang their world model from hold_R, which here is the grip the game's hand props use.
 /// </summary>
 internal static class BoneNames
 {
@@ -39,6 +39,9 @@ internal static class BoneNames
 			case "Knee_R": return "leg_lower_R";
 			case "Ankle_L": return "ankle_L";
 			case "Ankle_R": return "ankle_R";
+			// The grip the game hangs hand props from, where s&box weapons look for the citizen's.
+			case "Hand_Attach_L": return "hold_L";
+			case "Hand_Attach_R": return "hold_R";
 		}
 		var match = finger.Match( name );
 		if ( match.Success )

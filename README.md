@@ -6,9 +6,9 @@ Uma Musume downloads its assets after it is installed: launch it and finish the 
 
 | Feature | State | Notes |
 | --- | --- | --- |
-| Characters | ✅ | A model per downloaded costume with toon materials, facial expressions for the face poser, eye posing that slides the eyes over the face as the game does, finger posing, ragdolls and hitboxes. Each is also an NPC that idles, walks, jogs and sprints using the game's motions and turns its head and eyes to what it looks at |
-| Physics | ⚠️ | Hair, skirt, tail and bust spring bones with the game's body colliders. Skirts open around the knees as the game's do. No wind and no collision with the world. Admins can turn it off with `uma.spring_bones 0` |
-| Maps | ⚠️ | Racecourses with collision and a spawn point, in their spring, sunny, daytime setup |
+| Characters | ✅ | Models with toon materials, muddy skin, face, eye and finger posing, ragdolls, hitboxes. NPCs that can hold weapons |
+| Physics | ⚠️ | Hair, skirt, tail and bust spring bones. No wind or world collision. `uma.spring_bones 0` turns it off |
+| Maps | ⚠️ | Racecourses with the game's seasons, weather and times of day, set in Server Settings |
 | Props | 📝 | To do |
 | Game version | ⚠️ | Global (English) release only. The Japanese release isn't supported |
 

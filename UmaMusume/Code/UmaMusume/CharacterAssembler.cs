@@ -58,6 +58,9 @@ internal sealed class CharacterAssembler
 
 	public CharacterAssembler( UnityData game ) => this.game = game;
 
+	/// <summary>Whether a prefab added has an animator or a renderer skinned to more than one bone: something the game moves.</summary>
+	public bool Animated { get; private set; }
+
 	/// <summary>Adds a prefab's transforms to the skeleton and its renderers as mesh parts.</summary>
 	public bool AddPrefab( string bundle )
 	{
@@ -68,6 +71,7 @@ internal sealed class CharacterAssembler
 				AddNode( root, -1 );
 		foreach ( var file in files )
 		{
+			if ( file.All( ClassId.Animator ).Any() ) Animated = true;
 			foreach ( var renderer in file.All( ClassId.SkinnedMeshRenderer ) ) AddSkinned( new RendererData( renderer ) );
 			foreach ( var renderer in file.All( ClassId.MeshRenderer ) ) AddRigid( new RendererData( renderer ) );
 		}
@@ -115,6 +119,7 @@ internal sealed class CharacterAssembler
 		if ( data.Positions is null ) return;
 
 		var boneTransforms = renderer.Bones;
+		if ( boneTransforms.Length > 1 ) Animated = true;
 		var bindPoses = data.UnityBindPoses;
 		int root = BoneOf( renderer.RootBone );
 		if ( root < 0 ) root = BoneOf( renderer.Self );

@@ -106,9 +106,16 @@ public sealed class Mount : GameMount
 			AddNpc( context, chara, costume, model, paths );
 		}
 
+		// Props as UmaViewer lists them, those whose bundles and dependencies are all downloaded.
+		foreach ( var name in index.Entries.Keys )
+		{
+			if ( PropModel.MenuPath( name ) is not { } path || !IsAvailable( name ) || !paths.Add( path ) ) continue;
+			context.Add( ResourceType.Model, path, new PropModel( name ) );
+		}
+
 		foreach ( var track in Tracks.Values )
 		{
-			var set = RaceTrack.FindSet( this, track );
+			var set = RaceTrack.FindSet( this, track, track.Resource );
 			if ( set is null ) continue;
 			context.Add( ResourceType.Scene, $"maps/race/{track.Id}_{Slug( track.Name )}.scene", new RaceTrackScene( track, set ) );
 		}
@@ -122,7 +129,8 @@ public sealed class Mount : GameMount
 		int.TryParse( costume, out var number ) && chara.Dresses.TryGetValue( number, out var name ) ? name : $"Costume {costume}";
 
 	/// <summary>
-	/// The character as an NPC in this costume, the sandbox's scientist walking and running on the character's own motions.
+	/// The character as an NPC in this costume, the sandbox's friendly soldier walking and running on the character's own
+	/// motions.
 	/// </summary>
 	static void AddNpc( MountContext context, Character chara, string costume, CharacterModel model, HashSet<string> paths )
 	{
@@ -144,6 +152,27 @@ public sealed class Mount : GameMount
 		if ( Index.Entries.ContainsKey( own ) ) return own;
 		var fallback = $"3d/chara/head/chr{id}_00/pfb_chr{id}_00";
 		return Index.Entries.ContainsKey( fallback ) ? fallback : null;
+	}
+
+	Dictionary<string, string> characterTextures;
+
+	/// <summary>
+	/// A character texture by its name, which no material refers to but the game swaps in by name: the wet versions
+	/// (tex_*_wet) and the mud (tex_*_dirt) of its textures. Null when the game has none, or hasn't downloaded it.
+	/// </summary>
+	internal ObjectRef CharacterTexture( string name )
+	{
+		if ( characterTextures is null )
+		{
+			var found = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var bundle in Index.Entries.Keys )
+				if ( bundle.StartsWith( "3d/chara/", StringComparison.Ordinal ) && (bundle.EndsWith( "_wet", StringComparison.Ordinal ) || bundle.EndsWith( "_dirt", StringComparison.Ordinal )) )
+					found.TryAdd( bundle[(bundle.LastIndexOf( '/' ) + 1)..], bundle );
+			System.Threading.Interlocked.CompareExchange( ref characterTextures, found, null );
+		}
+		return characterTextures.TryGetValue( name, out var path ) && IsAvailable( path )
+			? Data.All( path, ClassId.Texture2D ).FirstOrDefault()
+			: default;
 	}
 
 	/// <summary>True if a bundle and every bundle it depends on are downloaded: the game fetches some only when it needs them.</summary>

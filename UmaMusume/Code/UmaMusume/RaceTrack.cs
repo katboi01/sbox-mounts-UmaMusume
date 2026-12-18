@@ -14,8 +14,10 @@ namespace UmaUnity.UmaMusume;
 /// The game downloads a course's bundles only when a race there runs, so a course may only have the copy its
 /// cutscenes use (race{id}_cutt000), which is the whole course in one prefab, lightmapped the same way.
 /// </remarks>
-internal sealed record RaceTrack( int Id, string Name, int Resource )
+internal sealed record RaceTrack( int Id, string Name, int Resource, IReadOnlyDictionary<int, int> Resources )
 {
+	static int Key( long season, long weather, long time ) => (int)(season * 100 + weather * 10 + time);
+
 	/// <summary>
 	/// The prefabs to place, whether they are the race's own set or the cutscene copy, and the colour texture bundle
 	/// for each kind of course material (base00, turf00, dirt00...) that the environment swaps in.
@@ -27,14 +29,24 @@ internal sealed record RaceTrack( int Id, string Name, int Resource )
 		if ( !db.HasTable( "race_track" ) ) return;
 		var names = Mount.Texts( db, 35 );
 
-		// The first environment of each course: spring, sunny, daytime.
+		// Every environment of each course by season, weather and time of day; the first is spring, sunny, morning.
 		var resources = new Dictionary<long, long>();
+		var all = new Dictionary<long, Dictionary<int, int>>();
 		if ( db.HasTable( "race_env_define" ) )
 		{
 			var columns = db.Columns( "race_env_define" );
 			int id = Array.IndexOf( columns, "id" ), track = Array.IndexOf( columns, "race_track_id" ), resource = Array.IndexOf( columns, "resource" );
+			int season = Array.IndexOf( columns, "season" ), weather = Array.IndexOf( columns, "weather" ), time = Array.IndexOf( columns, "timezone" );
 			foreach ( var row in db.Rows( "race_env_define" ).Where( r => r[id] is long ).OrderBy( r => (long)r[id] ) )
-				if ( row[track] is long t && row[resource] is long r ) resources.TryAdd( t, r );
+			{
+				if ( row[track] is not long t || row[resource] is not long r ) continue;
+				resources.TryAdd( t, r );
+				if ( season >= 0 && weather >= 0 && time >= 0 && row[season] is long se && row[weather] is long w && row[time] is long tz )
+				{
+					if ( !all.TryGetValue( t, out var byKey ) ) all[t] = byKey = [];
+					byKey[Key( se, w, tz )] = (int)r;
+				}
+			}
 		}
 
 		var trackColumns = db.Columns( "race_track" );
@@ -42,26 +54,27 @@ internal sealed record RaceTrack( int Id, string Name, int Resource )
 		foreach ( var row in db.Rows( "race_track" ) )
 		{
 			if ( row[idColumn] is not long id ) continue;
-			tracks[(int)id] = new RaceTrack( (int)id, names.GetValueOrDefault( id, $"Racecourse {id}" ), (int)resources.GetValueOrDefault( id, 112 ) );
+			tracks[(int)id] = new RaceTrack( (int)id, names.GetValueOrDefault( id, $"Racecourse {id}" ), (int)resources.GetValueOrDefault( id, 112 ),
+				all.TryGetValue( id, out var byKey ) ? byKey : new Dictionary<int, int>() );
 		}
 	}
 
 	string Folder => $"3d/env/race/race{Id}";
 
 	/// <summary>The environment asset's settings for this course, or null if it isn't downloaded.</summary>
-	internal static ScriptFields Environment( Mount mount, RaceTrack track )
+	internal static ScriptFields Environment( Mount mount, RaceTrack track, int resource )
 	{
-		var name = $"race/env/race{track.Id}/ast_race{track.Id}_{track.Resource}";
+		var name = $"race/env/race{track.Id}/ast_race{track.Id}_{resource}";
 		if ( !mount.IsAvailable( name ) ) return null;
 		return mount.Data.All( name, ClassId.MonoBehaviour ).Select( b => b.ReadFields() ).FirstOrDefault( f => f?.ContainsKey( "courseBaseResourceId" ) == true );
 	}
 
 	/// <summary>The downloaded prefabs that best show the course, or null if none are.</summary>
-	public static Set FindSet( Mount mount, RaceTrack track )
+	public static Set FindSet( Mount mount, RaceTrack track, int resource )
 	{
-		var env = Environment( mount, track );
+		var env = Environment( mount, track, resource );
 		int courseBase = env?.Int( "courseBaseResourceId" ) ?? 2;
-		int sky = env?.Int( "skydomeResourceId" ) ?? track.Resource;
+		int sky = env?.Int( "skydomeResourceId" ) ?? resource;
 
 		var course = $"{track.Folder}/race{track.Id}_0000/pfb_env_race{track.Id}_0000_{courseBase:000}";
 		if ( mount.IsAvailable( course ) )

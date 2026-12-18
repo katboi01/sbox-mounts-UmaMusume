@@ -46,11 +46,17 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		var springs = SpringRig.Read( mount, SpringRig.Bundles( Mount.BodyBundle( id, costume ), head, tail ) );
 
 		var builder = Model.Builder.WithName( Path );
+		// The model's materials in the order its meshes first use them, which is the order each skin lists them in.
+		var slots = new List<string>();
 
 		// Only bones that skin something, and their ancestors, so that blend indices fit in a byte; and those the ragdoll
-		// is fitted to, which a costume may skin nothing to: the Jiangshi's sleeves cover her hands.
+		// is fitted to, which a costume may skin nothing to: the Jiangshi's sleeves cover her hands. And the grips and
+		// fingers a weapon is held by (UmaWeaponPose), which skin nothing or may be covered.
 		for ( int i = 0; i < assembler.Bones.Count; i++ )
-			if ( Ragdoll.Required.Contains( BoneNames.ToSbox( assembler.Bones[i].Name ) ) ) assembler.MarkUsed( i );
+		{
+			var sbox = BoneNames.ToSbox( assembler.Bones[i].Name );
+			if ( Ragdoll.Required.Contains( sbox ) || UmaWeaponPose.Bones.Contains( sbox ) ) assembler.MarkUsed( i );
+		}
 		// And those the springs swing or hang colliders from, which a chain's last bone may not skin, as far as the limit allows.
 		SpringRig.MarkUsed( assembler, springs, () => ModelBoneCount( assembler ), 256 );
 		var remap = new int[assembler.Bones.Count];
@@ -190,7 +196,17 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 				mesh.CreateIndexBuffer( indices.Length, indices );
 				mesh.Bounds = BBox.FromPoints( section.Indices.Select( i => sectionVertices[i].position ) );
 				builder.AddMesh( mesh );
+				if ( !slots.Contains( material.Name ) ) slots.Add( material.Name );
 			}
+		}
+
+		// Skins: the game's look, and the same caked in mud and soaked as after a race on a heavy track.
+		var clean = builder.AddMaterialGroup( "default" );
+		var muddy = builder.AddMaterialGroup( "muddy" );
+		foreach ( var slot in slots )
+		{
+			clean.AddMaterial( Material.Load( $"{Path}/{slot}.vmat" ) );
+			muddy.AddMaterial( Material.Load( $"{Path}/{slot}{CharacterMaterial.Muddy}.vmat" ) );
 		}
 
 		return builder.Create();
@@ -308,7 +324,10 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 
 		type = ResourceType.Material;
 		if ( !name.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase ) ) return null;
-		return materials.TryGetValue( name[..^5], out var material ) ? new CharacterMaterial( material ) : null;
+		var materialName = name[..^5];
+		bool muddy = materialName.EndsWith( CharacterMaterial.Muddy, StringComparison.OrdinalIgnoreCase );
+		if ( muddy ) materialName = materialName[..^CharacterMaterial.Muddy.Length];
+		return materials.TryGetValue( materialName, out var material ) ? new CharacterMaterial( material, muddy ) : null;
 	}
 }
 
@@ -332,43 +351,84 @@ internal sealed class CharacterSkeleton : ResourceLoader<Mount>
 	}
 }
 
-internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source ) : ResourceLoader<Mount>
+internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source, bool muddy = false ) : ResourceLoader<Mount>
 {
+	/// <summary>What a material's name ends with in the muddy skin.</summary>
+	public const string Muddy = "_muddy";
+
 	protected override object Load()
 	{
+		// Shaded as the game's Gallop/3D/Chara toon shaders (NolineToon and its hair, face and alpha variants) shade.
 		var material = Material.Create( Path, "shaders/unity/umamusume.shader" );
 		// The game's colour textures carry no alpha: hair and body take their opacity from the triple mask's blue channel,
 		// cut away below _Cutoff (the black card behind a charm). Its "Alpha" materials (mtl_chr*_hair_Alpha0,
 		// mtl_bdy*_Alpha1), which the game swaps to its blended toon shaders, blend by it too. A face's blue channel is
 		// something else, so faces keep it all.
 		var name = source.Name;
+		// The muddy skin takes the wet version of each texture where the game has one, as it does after rain.
+		var textures = source.Textures;
+		if ( muddy )
+		{
+			textures = new Dictionary<string, ObjectRef>( textures );
+			foreach ( var (slot, original) in source.Textures )
+				if ( !original.IsNull && Host.CharacterTexture( $"{original.Name}_wet" ) is { IsNull: false } wet )
+					textures[slot] = wet;
+		}
 		bool face = name.EndsWith( "_face", StringComparison.OrdinalIgnoreCase );
 		if ( name.Contains( "alpha", StringComparison.OrdinalIgnoreCase ) )
 			material.SetFeature( "F_TRANSLUCENT", 1 );
 		material.Set( "g_flCutoff", face ? 0f : source.Floats.GetValueOrDefault( "_Cutoff", 0.5f ) );
-		if ( source.Textures.TryGetValue( "_MainTex", out var main ) && TextureLoader.Load( Host.Data, main ) is { } texture )
+		if ( textures.TryGetValue( "_MainTex", out var main ) && TextureLoader.Load( Host.Data, main ) is { } texture )
 			material.Set( "g_tColor", texture );
 
 		// Body, hair and face shade in two tones: the painted shadow colour where they turn from the light.
-		if ( source.Textures.TryGetValue( "_ToonMap", out var toon ) && TextureLoader.Load( Host.Data, toon ) is { } toonTexture )
+		if ( textures.TryGetValue( "_ToonMap", out var toon ) && TextureLoader.Load( Host.Data, toon ) is { } toonTexture )
 		{
 			material.SetFeature( "F_TOON", 1 );
 			material.Set( "g_tToon", toonTexture );
-			if ( source.Textures.TryGetValue( "_TripleMaskMap", out var mask ) && TextureLoader.Load( Host.Data, mask ) is { } maskTexture )
+			if ( textures.TryGetValue( "_TripleMaskMap", out var mask ) && TextureLoader.Load( Host.Data, mask ) is { } maskTexture )
 				material.Set( "g_tShadowMask", maskTexture );
 			material.Set( "g_flToonStep", source.Floats.GetValueOrDefault( "_ToonStep", 0.4f ) );
 			material.Set( "g_flToonFeather", source.Floats.GetValueOrDefault( "_ToonFeather", 0.1f ) );
+
+			// The game's sheen, rim light and env map, with its own defaults. Its option mask counts only when switched on;
+			// without one the env map is off and the rim at half strength.
+			if ( source.Floats.GetValueOrDefault( "_UseOptionMaskMap" ) >= 1 && textures.TryGetValue( "_OptionMaskMap", out var option )
+				&& TextureLoader.Load( Host.Data, option ) is { } optionTexture )
+				material.Set( "g_tOptionMask", optionTexture );
+			if ( textures.TryGetValue( "_EnvMap", out var env ) && TextureLoader.Load( Host.Data, env ) is { } envTexture )
+				material.Set( "g_tEnv", envTexture );
+			var specular = source.Colors.GetValueOrDefault( "_SpecularColor", Vector4.One );
+			material.Set( "g_vSpecularColor", new Vector3( specular.X, specular.Y, specular.Z ) );
+			material.Set( "g_flSpecularPower", source.Floats.GetValueOrDefault( "_SpecularPower", 0f ) );
+			material.Set( "g_flEnvRate", source.Floats.GetValueOrDefault( "_EnvRate", 0.5f ) );
+			material.Set( "g_flEnvBias", source.Floats.GetValueOrDefault( "_EnvBias", 1f ) );
+			material.Set( "g_vRimColor", source.Colors.GetValueOrDefault( "_RimColor", new Vector4( 1, 1, 1, 0.3922f ) ) );
+			material.Set( "g_flRimStep", source.Floats.GetValueOrDefault( "_RimStep", 0.5f ) );
+			material.Set( "g_flRimFeather", source.Floats.GetValueOrDefault( "_RimFeather", 0.3f ) );
+			material.Set( "g_flRimSpecRate", source.Floats.GetValueOrDefault( "_RimSpecRate", 0f ) );
+			material.Set( "g_flRimShadow", source.Floats.GetValueOrDefault( "_RimShadow", 0f ) );
+
+			// Mud from the game's dirt texture for the outfit or face, named after its colour texture, all three levels of it.
+			if ( muddy && source.Textures.TryGetValue( "_MainTex", out var diffuse ) && !diffuse.IsNull
+				&& diffuse.Name.EndsWith( "_diff", StringComparison.Ordinal )
+				&& Host.CharacterTexture( $"{diffuse.Name[..^5]}_dirt" ) is { IsNull: false } dirt
+				&& TextureLoader.Load( Host.Data, dirt ) is { } dirtTexture )
+			{
+				material.Set( "g_tDirt", dirtTexture );
+				material.Set( "g_vDirtRate", Vector3.One * source.Floats.GetValueOrDefault( "_DirtScale", 1f ) );
+			}
 		}
 
 		// Eyes add two highlight layers on their second UV set, each shown where its texture times its strength passes a limit.
-		if ( source.Textures.ContainsKey( "_High0Tex" ) )
+		if ( textures.ContainsKey( "_High0Tex" ) )
 		{
 			material.SetFeature( "F_EYE", 1 );
 			material.Set( "g_flHighLimit", source.Floats.GetValueOrDefault( "_Limit", 0.5f ) );
 			for ( int i = 0; i < 2; i++ )
 			{
 				var strength = source.Colors.TryGetValue( $"_High{i}Param", out var param ) ? param.W : 0;
-				if ( !source.Textures.TryGetValue( $"_High{i}Tex", out var high ) || TextureLoader.Load( Host.Data, high ) is not { } highTexture )
+				if ( !textures.TryGetValue( $"_High{i}Tex", out var high ) || TextureLoader.Load( Host.Data, high ) is not { } highTexture )
 					strength = 0;
 				else
 					material.Set( $"g_tHigh{i}", highTexture );
