@@ -93,6 +93,7 @@ internal sealed class CharacterNpc( CharacterModel model, string name, string ti
 			root.AddComponent<UmaLook>().Renderer = renderer;
 			root.AddComponent<UmaWatchPlayers>();
 			root.AddComponent<UmaWeaponPose>().Renderer = renderer;
+			root.AddComponent<UmaSkin>().Renderer = renderer;
 
 			var physics = root.AddComponent<Rigidbody>();
 			physics.MotionEnabled = false;

@@ -12,6 +12,9 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 	/// <summary>Unity meters to inches.</summary>
 	const float Scale = 39.3701f;
 
+	/// <summary>The names of the model's skins.</summary>
+	internal const string DrySkin = "default", WetSkin = "wet", MuddySkin = "muddy";
+
 	readonly Dictionary<string, CharacterAssembler.MaterialRef> materials = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>The bones the model was built from, for baking clips; set once the model has loaded.</summary>
@@ -201,12 +204,15 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 			}
 		}
 
-		// Skins: the game's look, and the same caked in mud and soaked as after a race on a heavy track.
-		var clean = builder.AddMaterialGroup( "default" );
-		var muddy = builder.AddMaterialGroup( "muddy" );
+		// Skins: the game's look, and the same soaked, as in a race in the rain, and caked in mud on top
+		// of that, as after one on a heavy track.
+		var dry = builder.AddMaterialGroup( DrySkin );
+		var wet = builder.AddMaterialGroup( WetSkin );
+		var muddy = builder.AddMaterialGroup( MuddySkin );
 		foreach ( var slot in slots )
 		{
-			clean.AddMaterial( Material.Load( $"{Path}/{slot}.vmat" ) );
+			dry.AddMaterial( Material.Load( $"{Path}/{slot}.vmat" ) );
+			wet.AddMaterial( Material.Load( $"{Path}/{slot}{CharacterMaterial.Wet}.vmat" ) );
 			muddy.AddMaterial( Material.Load( $"{Path}/{slot}{CharacterMaterial.Muddy}.vmat" ) );
 		}
 
@@ -320,15 +326,20 @@ internal sealed class CharacterModel( int id, string costume ) : ResourceLoader<
 		if ( name.EndsWith( ".anim", StringComparison.OrdinalIgnoreCase ) )
 		{
 			type = ResourceType.AnimationClip;
-			return MotionBundle( name[..^5] ) is { } bundle ? new CharacterClip( bundle ) : null;
+			var motion = name[..^5];
+			bool reversed = motion.EndsWith( CharacterClip.Reversed, StringComparison.OrdinalIgnoreCase );
+			if ( reversed ) motion = motion[..^CharacterClip.Reversed.Length];
+			return MotionBundle( motion ) is { } bundle ? new CharacterClip( bundle, reversed ) : null;
 		}
 
 		type = ResourceType.Material;
 		if ( !name.EndsWith( ".vmat", StringComparison.OrdinalIgnoreCase ) ) return null;
 		var materialName = name[..^5];
+		bool wet = materialName.EndsWith( CharacterMaterial.Wet, StringComparison.OrdinalIgnoreCase );
 		bool muddy = materialName.EndsWith( CharacterMaterial.Muddy, StringComparison.OrdinalIgnoreCase );
+		if ( wet ) materialName = materialName[..^CharacterMaterial.Wet.Length];
 		if ( muddy ) materialName = materialName[..^CharacterMaterial.Muddy.Length];
-		return materials.TryGetValue( materialName, out var material ) ? new CharacterMaterial( material, muddy ) : null;
+		return materials.TryGetValue( materialName, out var material ) ? new CharacterMaterial( material, wet || muddy, muddy ) : null;
 	}
 }
 
@@ -352,10 +363,14 @@ internal sealed class CharacterSkeleton : ResourceLoader<Mount>
 	}
 }
 
-internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source, bool muddy = false ) : ResourceLoader<Mount>
+internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source, bool wet = false, bool muddy = false ) : ResourceLoader<Mount>
 {
-	/// <summary>What a material's name ends with in the muddy skin.</summary>
-	public const string Muddy = "_muddy";
+	/// <summary>What a material's name ends with in the wet and the muddy skin.</summary>
+	public const string Wet = "_wet", Muddy = "_muddy";
+
+	/// <summary>The textures the game has wet versions of, and what their names end with.</summary>
+	static readonly (string Slot, string Suffix)[] wetTextures =
+		[("_MainTex", "diff"), ("_ToonMap", "shad_c"), ("_TripleMaskMap", "base"), ("_OptionMaskMap", "ctrl")];
 
 	protected override object Load()
 	{
@@ -366,14 +381,21 @@ internal sealed class CharacterMaterial( CharacterAssembler.MaterialRef source, 
 		// mtl_bdy*_Alpha1), which the game swaps to its blended toon shaders, blend by it too. A face's blue channel is
 		// something else, so faces keep it all.
 		var name = source.Name;
-		// The muddy skin takes the wet version of each texture where the game has one, as it does after rain.
+		// The wet skin, and the muddy one over it, takes the wet version of each texture where the game has one, as it does
+		// in the rain: darker cloth where it is soaked, and masks that make it shine. It is named after the dry texture, or
+		// else after the material.
 		var textures = source.Textures;
-		if ( muddy )
+		if ( wet )
 		{
 			textures = new Dictionary<string, ObjectRef>( textures );
-			foreach ( var (slot, original) in source.Textures )
-				if ( !original.IsNull && Host.CharacterTexture( $"{original.Name}_wet" ) is { IsNull: false } wet )
-					textures[slot] = wet;
+			var ownName = name.StartsWith( "mtl_", StringComparison.OrdinalIgnoreCase ) ? $"tex_{name[4..]}" : name;
+			foreach ( var (slot, suffix) in wetTextures )
+			{
+				if ( !source.Textures.TryGetValue( slot, out var original ) || original.IsNull ) continue;
+				var soaked = Host.CharacterTexture( $"{original.Name}_wet" );
+				if ( soaked.IsNull ) soaked = Host.CharacterTexture( $"{ownName}_{suffix}_wet" );
+				if ( !soaked.IsNull ) textures[slot] = soaked;
+			}
 		}
 		bool face = name.EndsWith( "_face", StringComparison.OrdinalIgnoreCase );
 		if ( name.Contains( "alpha", StringComparison.OrdinalIgnoreCase ) )

@@ -72,10 +72,14 @@ internal sealed class CharacterRig
 
 /// <summary>
 /// One of the game's body motions baked onto a character's skeleton. The game plays them in place, so the clip has no
-/// root motion; how fast its grounded foot slides back is kept as the speed it walks or runs at.
+/// root motion; how fast its grounded foot slides back is kept as the speed it walks or runs at. A reversed one, for
+/// moving backwards, is the same motion from its last frame to its first.
 /// </summary>
-internal sealed class CharacterClip( string bundle ) : ResourceLoader<Mount>
+internal sealed class CharacterClip( string bundle, bool reversed ) : ResourceLoader<Mount>
 {
+	/// <summary>What the name of a reversed clip ends with, after the name of the motion.</summary>
+	public const string Reversed = "_reversed";
+
 	protected override object Load()
 	{
 		var parent = (CharacterModel)Parent;
@@ -94,8 +98,8 @@ internal sealed class CharacterClip( string bundle ) : ResourceLoader<Mount>
 		int sliding = 0;
 		for ( int f = 0; f < frames; f++ )
 		{
-			builder.AddFrame( rig.Pose( tracks, f, world ) );
-			if ( left < 0 || right < 0 ) continue;
+			builder.AddFrame( rig.Pose( tracks, reversed ? frames - 1 - f : f, world ) );
+			if ( reversed || left < 0 || right < 0 ) continue;
 			var foot = world[left].Position.z < world[right].Position.z ? world[left].Position : world[right].Position;
 			if ( lastFoot is { } last && Math.Abs( last.y - foot.y ) < 4 && last.x > foot.x )
 			{
@@ -104,19 +108,21 @@ internal sealed class CharacterClip( string bundle ) : ResourceLoader<Mount>
 			}
 			lastFoot = foot;
 		}
-		parent.GroundSpeeds[System.IO.Path.GetFileNameWithoutExtension( Path )] = sliding > 0 ? slide / sliding : 0;
+		if ( !reversed ) parent.GroundSpeeds[System.IO.Path.GetFileNameWithoutExtension( Path )] = sliding > 0 ? slide / sliding : 0;
 		return builder.Create( Path );
 	}
 }
 
 /// <summary>
 /// Stands, walks, jogs or sprints by move_speed: walking at the NPC's walk speed and sprinting as she does in a race at
-/// its run speed, jogging between, each clip playing faster or slower so the feet keep up.
+/// its run speed, jogging between, each clip playing faster or slower so the feet keep up, and in reverse while she
+/// moves backwards.
 /// </summary>
 internal sealed class CharacterGraph : ResourceLoader<Mount>
 {
 	public const string FileName = "locomotion.ag";
 	public const string Speed = "move_speed";
+	public const string Backwards = "move_backwards";
 
 	protected override object Load()
 	{
@@ -131,6 +137,9 @@ internal sealed class CharacterGraph : ResourceLoader<Mount>
 
 		var graph = Graph.Builder.WithSkeleton( skeleton );
 		var speed = graph.FloatParameter( Speed, 0, 1000 );
+		// How far it has changed over to the reversed clips. Clips can play in reverse by themselves, but ones that are
+		// blended, as these are, ignore it.
+		var backwards = graph.FloatParameter( Backwards, 0, 1 );
 		GraphBuilder.Node Loop( Clip clip ) => graph.Clip( clip, new GraphBuilder.ClipSettings { Looping = true } );
 		GraphBuilder.Node Weight( float from, float to ) => graph.Clamp( graph.Remap( speed, new Vector2( from, to ), new Vector2( 0, 1 ) ), 0, 1 );
 		float walkSpeed = Math.Max( parent.GroundSpeeds.GetValueOrDefault( "walk" ), 20 );
@@ -146,15 +155,22 @@ internal sealed class CharacterGraph : ResourceLoader<Mount>
 		var root = Loop( idle );
 		if ( walk is not null )
 		{
-			GraphBuilder.Node moving = Paced( walk, walkSpeed );
-			var fastest = CharacterNpc.WalkSpeed;
-			if ( run is not null )
+			GraphBuilder.Node Moving( Clip walk, Clip run, Clip sprint )
 			{
-				fastest = sprint is null ? CharacterNpc.RunSpeed : jogging;
-				moving = graph.Blend( moving, Paced( run, runSpeed ), Weight( CharacterNpc.WalkSpeed, fastest ) );
+				GraphBuilder.Node moving = Paced( walk, walkSpeed );
+				var fastest = CharacterNpc.WalkSpeed;
+				if ( run is not null )
+				{
+					fastest = sprint is null ? CharacterNpc.RunSpeed : jogging;
+					moving = graph.Blend( moving, Paced( run, runSpeed ), Weight( CharacterNpc.WalkSpeed, fastest ) );
+				}
+				if ( sprint is not null )
+					moving = graph.Blend( moving, Paced( sprint, sprintSpeed ), Weight( fastest, CharacterNpc.RunSpeed ) );
+				return moving;
 			}
-			if ( sprint is not null )
-				moving = graph.Blend( moving, Paced( sprint, sprintSpeed ), Weight( fastest, CharacterNpc.RunSpeed ) );
+			var moving = Moving( walk, run, sprint );
+			if ( Get( "walk" + CharacterClip.Reversed ) is { } back )
+				moving = graph.Blend( moving, Moving( back, Get( "run" + CharacterClip.Reversed ), Get( "sprint" + CharacterClip.Reversed ) ), backwards );
 			root = graph.Blend( root, moving, Weight( 0, walkSpeed * 0.5f ) );
 		}
 		return graph.Create( root, Path );
@@ -162,7 +178,8 @@ internal sealed class CharacterGraph : ResourceLoader<Mount>
 }
 
 /// <summary>
-/// Plays a character's locomotion graph from how fast its NPC moves, or how fast it moves at all when it isn't one.
+/// Plays a character's locomotion graph from how fast its NPC moves, or how fast it moves at all when it isn't one, and
+/// whether that is backwards, as NPCs step away from a player who crowds them.
 /// </summary>
 [Title( "Uma Musume Animator" )]
 [Category( "Uma Musume" )]
@@ -174,8 +191,19 @@ public sealed class UmaAnimator : Component
 	/// <summary>The locomotion graph the mount builds below the character's model.</summary>
 	[Property] public string GraphPath { get; set; }
 
+	/// <summary>How far from where she faces she has to move to walk backwards, and to walk forwards again, in degrees.</summary>
+	const float BackwardsAngle = 110, ForwardsAngle = 90;
+
+	/// <summary>How long she has to, in seconds: she sets off before she has turned when she is to go the other way.</summary>
+	const float BackwardsDelay = 0.2f;
+
+	/// <summary>How fast she changes over between the two, per second.</summary>
+	const float ChangeRate = 6;
+
 	Graph graph;
 	Vector3 lastPosition;
+	float behind, change;
+	bool backwards;
 
 	protected override void OnEnabled()
 	{
@@ -204,6 +232,18 @@ public sealed class UmaAnimator : Component
 		else velocity = Time.Delta > 0 ? (WorldPosition - lastPosition) / Time.Delta : Vector3.Zero;
 		lastPosition = WorldPosition;
 		if ( npc is { IsSeated: true } ) velocity = Vector3.Zero;
-		Renderer.Animation.Parameters?.TrySet( CharacterGraph.Speed, velocity.WithZ( 0 ).Length );
+		velocity = velocity.WithZ( 0 );
+		Renderer.Animation.Parameters?.TrySet( CharacterGraph.Speed, velocity.Length );
+		change = Math.Clamp( change + (MovesBackwards( velocity ) ? Time.Delta : -Time.Delta) * ChangeRate, 0, 1 );
+		Renderer.Animation.Parameters?.TrySet( CharacterGraph.Backwards, change );
+	}
+
+	bool MovesBackwards( Vector3 velocity )
+	{
+		// Slowing to a stop, she keeps the way she went.
+		if ( velocity.Length < 5 ) return backwards;
+		float angle = Vector3.GetAngle( WorldRotation.Forward.WithZ( 0 ), velocity );
+		behind = angle > (backwards ? ForwardsAngle : BackwardsAngle) ? behind + Time.Delta : 0;
+		return backwards = behind > (backwards ? 0 : BackwardsDelay);
 	}
 }
