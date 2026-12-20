@@ -39,7 +39,7 @@ internal sealed class RaceTrackScene( RaceTrack track, RaceTrack.Set set ) : Sce
 
 	protected override void BuildScene()
 	{
-		built = RaceEnvironments.For( Host, track );
+		built = RaceEnvironments.For( Host, track, named: true );
 		var first = built?.Get( track.Resource );
 		var root = new GameObject( true, Title );
 		var switcher = root.AddComponent<UmaRaceCourse>();
@@ -133,12 +133,20 @@ internal sealed class RaceEnvironments
 	/// <summary>Built once per course and kept, which also keeps the models the scene refers to by name loaded.</summary>
 	static readonly Dictionary<int, RaceEnvironments> built = [];
 
+	/// <summary>
+	/// Whether the models can still be found by name. The engine forgets every name when a game closes, though the models
+	/// themselves live on here.
+	/// </summary>
+	bool IsNamed => environments.Values.SelectMany( e => new[] { e.Course.Model, e.Backdrop } ).Distinct()
+		.All( m => m is null || (m.IsValid && ResourceLibrary.Get<Model>( m.ResourcePath ) == m) );
+
 	/// <summary>All of a course's environments, built the first time; null if the game has none of it downloaded.</summary>
-	public static RaceEnvironments For( Mount host, RaceTrack track )
+	/// <param name="named">Build them again if their names are gone: a scene file refers to its models by name.</param>
+	public static RaceEnvironments For( Mount host, RaceTrack track, bool named = false )
 	{
 		lock ( built )
 		{
-			if ( built.TryGetValue( track.Id, out var all ) && all.Host == host ) return all;
+			if ( built.TryGetValue( track.Id, out var all ) && all.Host == host && (!named || all.IsNamed) ) return all;
 			all = new RaceEnvironments( host, track );
 			return all.environments.Count == 0 ? null : built[track.Id] = all;
 		}
