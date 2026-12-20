@@ -9,7 +9,7 @@ Uma Musume downloads its assets after it is installed: launch it and finish the 
 | Characters | ✅ | Models with toon materials, muddy skin, face, eye and finger posing, ragdolls, hitboxes. NPCs that can hold weapons |
 | Physics | ⚠️ | Hair, skirt, tail and bust spring bones. No wind or world collision. `uma.spring_bones 0` turns it off |
 | Maps | ⚠️ | Racecourses with the game's seasons, weather and times of day, set in Server Settings |
-| Props | 📝 | To do |
+| Props | ⚠️ | Most props are available, props are rigged automatically |
 | Game version | ⚠️ | Global (English) release only. The Japanese release isn't supported |
 
 ### Installing a release
