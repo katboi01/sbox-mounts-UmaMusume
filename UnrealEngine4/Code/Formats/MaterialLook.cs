@@ -90,6 +90,8 @@ internal sealed class MaterialLook
 		if ( Vector( "base clor multiply", "basecolor", "base color", "color", "colour", "tint", "basecolortint", "diffuse color", "albedo color tint",
 			"basecolormultiply", "material color", "paint color", "color 1", "color1", "main color", "glass color", "shadercolor", "ghost color", "star color",
 			"starcolor" ) is { } tint ) Tint = tint;
+		// Hair that only has a color at each end.
+		else if ( Color.IsNull && Vector( "rootcolor" ) is { } root && Vector( "tipcolor" ) is { } tip ) Tint = global::Color.Lerp( root, tip, 0.5f );
 		// Without a color or a texture, all that's left is the name.
 		else if ( Color.IsNull )
 		{
@@ -127,6 +129,8 @@ internal sealed class MaterialLook
 		else if ( Color.IsNull && Opacity.IsNull && data.Blend == BlendMode.Translucent )
 			OpacityScale = data.Name.Contains( "glass", StringComparison.OrdinalIgnoreCase ) ? 0.15f : 0.5f;
 		if ( data.Name is "Full_transparent" or "AlreadyRecivedCoin" ) OpacityScale = 0;
+		// Shells in front of eyes that only make them a bit darker or softer.
+		if ( data.Blend == BlendMode.Translucent && Has( data.Name, "eye_occlusion", "eyeblend" ) ) OpacityScale = 0;
 
 		if ( Scalar( "tiling", "tile", "uv tiling", "uvtile", "uv_tiling", "texture tiling", "scale cloth texture" ) is { } tiling and > 0 ) Tiling = tiling;
 		// Sheets with several pictures. The first one stands for all of them.

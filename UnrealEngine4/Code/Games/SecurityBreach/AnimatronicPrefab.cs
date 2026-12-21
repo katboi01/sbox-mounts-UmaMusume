@@ -13,7 +13,7 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 		float height = Math.Max( model.Bounds.Maxs.z, 24 );
 		string title = isEnemy ? $"{animatronic.Title} (Enemy)" : animatronic.Title;
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title ).WithMetadata( "Description",
-			isEnemy ? "Hunts players and their friends." : animatronic.IsSuit ? "Fights what threatens players. Use him to climb inside." : "Fights what threatens players, and follows you when used." );
+			animatronic.IsChild ? "Follows you when used, and runs from animatronics that hunt." : isEnemy ? "Hunts players and their friends." : animatronic.IsSuit ? "Fights what threatens players. Use him to climb inside." : "Fights what threatens players, and follows you when used." );
 		using ( builder.Scope() )
 		{
 			Game.ActiveScene.Enabled = false;
@@ -42,8 +42,8 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 			npc.DisplayName = animatronic.Title;
 			npc.Health = npc.MaxHealth = animatronic.Health;
 			npc.EyeHeight = Animatronic.Eyes( model ).z;
-			npc.Steps = Host.SoundPaths( "Play_SFX_Footstep_Animatronic", animatronic.Footsteps ?? "", "Walk", "Concrete" );
-			if ( animatronic.Footsteps is null ) npc.Steps.Clear();
+			npc.Steps = animatronic.IsChild ? Host.SoundPaths( "Play_SFX_Footstep_Gregory_2D", "Walk", "Concrete" )
+				: animatronic.Footsteps is null ? [] : Host.SoundPaths( "Play_SFX_Footstep_Animatronic", animatronic.Footsteps, "Walk", "Concrete" );
 			npc.StunSounds = Host.SoundPaths( "Play_sfx_bot_status_stunned_lp" );
 			npc.ScareSounds = Host.SoundPaths( animatronic.JumpscareSound );
 			if ( animatronic.IsSuit )

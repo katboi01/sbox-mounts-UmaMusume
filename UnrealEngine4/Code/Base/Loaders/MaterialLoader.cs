@@ -18,7 +18,7 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 		material.Set( "g_bUnlit", data.Shading == "MSM_Unlit" );
 		material.Set( "g_flAlphaTestReference", data.OpacityClip );
 
-		material.Set( "g_tColor", Host.LoadTexture( look.Color ) ?? Texture.White );
+		material.Set( "g_tColor", CreateEye( data ) ?? Host.LoadTexture( look.Color ) ?? Texture.White );
 		material.Set( "g_vTint", ToVector( look.Tint ) );
 		material.Set( "g_vTiling", look.Tiling );
 		material.Set( "g_flLighten", look.Lighten );
@@ -89,6 +89,47 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 				result[i * 4 + 3] = channel switch { 0 => other.r, 1 => other.g, 2 => other.b, _ => other.a };
 			}
 		return Texture.Create( color.Width, color.Height ).WithName( $"{Path}/decal" ).WithData( result ).WithMips().Finish();
+	}
+
+	/// <summary>
+	/// Unreal's material for eyes shows the picture of an iris in a circle, and another one around it. Returns null for others.
+	/// </summary>
+	Texture CreateEye( MaterialData data )
+	{
+		if ( data.Shading != "MSM_Eye" || Picture( "IrisColor" ) is not { } iris || Picture( "ScleraColor" ) is not { } white ) return null;
+		const int size = 512;
+		float radius = Number( "Iris UV Radius", 0.15f ), scale = Number( "ScaleByCenter", 1 ), edge = Math.Max( Number( "LimbusUVWidthColor", 0.035f ), 0.005f );
+		float pupil = Math.Max( Number( "PupilScale", 1 ), 0.1f );
+		float irisLight = Number( "IrisBrightness", 1 ), whiteLight = Number( "ScleraBrightness", 1 );
+		if ( radius <= 0 || scale <= 0 ) return null;
+		Color32[] irisPixels = iris.GetPixels(), whitePixels = white.GetPixels();
+		var result = new byte[size * size * 4];
+		for ( int y = 0; y < size; y++ )
+			for ( int x = 0; x < size; x++ )
+			{
+				var offset = (new Vector2( x + 0.5f, y + 0.5f ) / size - 0.5f) / scale;
+				float distance = offset.Length;
+				// The size of the pupil changes without moving the edge of the iris.
+				float inside = Math.Min( distance / radius, 1 );
+				float narrow = MathX.Lerp( 1 / pupil, 1, inside );
+				var inner = Sample( irisPixels, iris, offset / (2 * radius) * narrow + 0.5f, irisLight );
+				var outer = Sample( whitePixels, white, offset + 0.5f, whiteLight );
+				float blend = Math.Clamp( (distance - radius + edge) / edge, 0, 1 );
+				var color = Color.Lerp( inner, outer, blend * blend * (3 - 2 * blend) ).ToColor32();
+				int i = (y * size + x) * 4;
+				(result[i], result[i + 1], result[i + 2], result[i + 3]) = (color.r, color.g, color.b, 255);
+			}
+		return Texture.Create( size, size ).WithName( $"{Path}/eye" ).WithData( result ).WithMips().Finish();
+
+		float Number( string name, float other ) => data.Scalars.TryGetValue( name, out float value ) ? value : other;
+		Texture Picture( string name ) => Host.LoadTexture( data.Textures.FirstOrDefault( t => t.Name == name ).Texture );
+	}
+
+	/// <summary>Light is what the color is multiplied by, before it's made brighter for screens.</summary>
+	static Color Sample( Color32[] pixels, Texture texture, Vector2 position, float light )
+	{
+		int x = Math.Clamp( (int)(position.x * texture.Width), 0, texture.Width - 1 ), y = Math.Clamp( (int)(position.y * texture.Height), 0, texture.Height - 1 );
+		return (pixels[y * texture.Width + x].ToColor() * MathF.Pow( light, 1 / 2.2f )).WithAlpha( 1 );
 	}
 
 	/// <summary>Materials without a texture for it have their opacity in the alpha channel of their color.</summary>

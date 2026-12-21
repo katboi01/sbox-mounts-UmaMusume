@@ -50,13 +50,18 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 	SoundHandle stunSound;
 	readonly bool[] raised = new bool[2];
 
-	public override string Faction => IsEnemy ? Factions.Monster : Factions.Ally;
+	/// <summary>Nobody has anything against children.</summary>
+	const string ChildFaction = "child";
+	const float FleeRange = 420, FleeDistance = 380;
+
+	public override string Faction => Animatronic is { IsChild: true } ? ChildFaction : IsEnemy ? Factions.Monster : Factions.Ally;
 	internal bool IsStunned => stunEnd > 0;
 	internal bool CanEnter => Animatronic is { IsSuit: true } && !IsEnemy && !Pilot.IsValid() && Health >= 1 && !IsStunned && !IsAirborne && Battery > 0.1f;
 	internal FreddySuit PilotSuit => Pilot.IsValid() ? Pilot.GetComponent<FreddySuit>() : null;
 
 	protected override void SetupRelationships()
 	{
+		if ( Animatronic is { IsChild: true } ) return;
 		if ( IsEnemy )
 		{
 			SetRelationship( Factions.Player, Disposition.Hostile );
@@ -109,7 +114,9 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 			return;
 		}
 
-		var target = Senses?.FindBestTarget();
+		if ( Animatronic.IsChild && Flee() ) return;
+
+		var target = Animatronic.IsChild ? null : Senses?.FindBestTarget();
 		if ( target.IsValid() )
 		{
 			lastSeen = target.WorldPosition;
@@ -145,6 +152,27 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 		sinceAttack = 0;
 		strikeTarget = target;
 		Play( Animatronic.Jumpscare ?? Animatronic.Run, LungeLength );
+	}
+
+	/// <summary>Runs from the nearest animatronic that's up to something. Returns whether there is one.</summary>
+	bool Flee()
+	{
+		var danger = Scene.GetAllComponents<AnimatronicNpc>().Where( n => n.IsEnemy && n.Health >= 1 && !n.IsStunned && n.WorldPosition.Distance( WorldPosition ) < FleeRange )
+			.MinBy( n => n.WorldPosition.Distance( WorldPosition ) );
+		if ( danger is null ) return false;
+		if ( nextPath > 0 ) return true;
+		var away = (WorldPosition - danger.WorldPosition).WithZ( 0 ).Normal;
+		if ( away.Length < 0.5f ) away = WorldRotation.Forward;
+		// Straight away from it, or to the side when there's a wall.
+		foreach ( float yaw in new[] { 0f, 50, -50, 95, -95 } )
+		{
+			var goal = WorldPosition + Rotation.FromYaw( yaw ) * away * FleeDistance;
+			if ( Scene.NavMesh.GetClosestPoint( goal, 120 ) is not { } point || point.Distance( WorldPosition ) < FleeDistance / 3 ) continue;
+			nextPath = 0.5f;
+			Movement?.MoveTo( point, 16, Animatronic.RunPace * 1.4f );
+			break;
+		}
+		return true;
 	}
 
 	void Go( Vector3 goal, float stop, float speed, GameObject target = null )
@@ -183,7 +211,7 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 	/// <summary>Shuts it down for a while.</summary>
 	public void Stun( float seconds )
 	{
-		if ( !Networking.IsHost || Health < 1 || Pilot.IsValid() ) return;
+		if ( !Networking.IsHost || Health < 1 || Pilot.IsValid() || Animatronic is null or { IsChild: true } ) return;
 		stunEnd = Math.Max( stunEnd, seconds );
 		strikeTarget = null;
 		Movement?.Stop();
@@ -215,6 +243,11 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 		sinceSeen = 0;
 	}
 
+	void Component.IDamageable.IEvents.OnDamaging( Component.IDamageable.DamageEvent e )
+	{
+		if ( e.Victim == GameObject && Animatronic is { IsChild: true } ) e.Cancelled = true;
+	}
+
 	protected override void OnDeath( Component.IDamageable.DeathEvent e )
 	{
 		PilotSuit?.ForceOut();
@@ -223,6 +256,8 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 
 	protected override void OnDestroy()
 	{
+		// The body stays, but nothing moves parts without physics anymore, such as fingers and faces.
+		if ( Renderer.IsValid() && Health < 1 ) Renderer.Sequence.PlaybackRate = 0;
 		stunSound?.Stop();
 		if ( Networking.IsHost ) PilotSuit?.ForceOut();
 		base.OnDestroy();

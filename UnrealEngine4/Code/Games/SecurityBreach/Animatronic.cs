@@ -14,6 +14,9 @@ internal sealed record Animatronic( string Name, string Title, string Model, str
 	public float Radius { get; init; } = 16;
 	public float Reach { get; init; } = 70;
 
+	/// <summary>Only runs from danger, and can't be hurt. There's no enemy like this.</summary>
+	public bool IsChild { get; init; }
+
 	/// <summary>Players can climb into him.</summary>
 	public bool IsSuit { get; init; }
 
@@ -22,6 +25,8 @@ internal sealed record Animatronic( string Name, string Title, string Model, str
 
 	public static readonly Animatronic[] All =
 	[
+		new( "gregory", "Gregory", "Gregory/RIG_Gregory_", "Gregory_Idle_Standard", "Gregory_Walk_Forward", 45, "Gregory_Run_Forward", 117, null )
+			{ IsChild = true, Radius = 11 },
 		new( "freddy", "Glamrock Freddy", "Freddy/RIG_Glamrock_Freddy", "Freddy_Idle_Standard_Loop", "Freddy_Walk", 62, "Freddy_Run", 303, "Freddy_Jumpscare" )
 			{ Stun = "Freddy_Corrupted_Stun_Loop", Footsteps = "Freddy", IsSuit = true, Health = 600 },
 		new( "chica", "Glamrock Chica", "Chica/RIG_Glamrock_Chica", "Chica_Idle_LOOP", "Chica_Walk_LOOP", 62, "Chica_Run", 242, "Chica_Jumpscare" )

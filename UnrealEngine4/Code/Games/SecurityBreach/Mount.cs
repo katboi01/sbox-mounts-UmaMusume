@@ -104,6 +104,7 @@ public sealed class Mount : GameMount
 		foreach ( var animatronic in Animatronic.All )
 			foreach ( bool isEnemy in new[] { false, true } )
 			{
+				if ( isEnemy && animatronic.IsChild ) continue;
 				var loader = new AnimatronicPrefab( animatronic, isEnemy );
 				context.Add( ResourceType.PrefabFile, $"npc/{animatronic.Name}{(isEnemy ? "_enemy" : "")}.prefab", loader );
 				loader.Tags.Add( "npc" );

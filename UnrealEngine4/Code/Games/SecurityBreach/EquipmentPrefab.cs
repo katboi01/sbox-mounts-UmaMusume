@@ -1,28 +1,31 @@
-using UnrealEngine4.Formats;
-
 namespace UnrealEngine4.SecurityBreach;
 
-/// <summary>One of the things that Gregory finds, along with how it looks in hands.</summary>
+/// <summary>One of the things that Gregory finds in the game, along with how it looks in hands.</summary>
 internal sealed class EquipmentPrefab( bool isCamera ) : ResourceLoader<Mount>
 {
-	const string HandModel = "/Game/Model_Assets/Chars/Gregory/RIG_FazWatchHand";
-
-	/// <summary>From the wrist to the bone that holds things, which only the skeleton has, and to the socket on it.</summary>
-	static readonly Transform prop = new( new( 1.4f, 0, 0 ), Space.Rotate( new( 0.70711f, 0, 0, 0.70711f ) ) );
+	const string HandsModel = "weapons/shared/first_person/v_first_person_arms_human.vmdl";
 
 	PrefabFile prefab;
 
 	string Title => isCamera ? "Faz-Camera" : "Fazer Blaster";
 	string ItemPath => isCamera ? "/Game/Model_Assets/SetsProps/MOD_Freddy_Camera_02" : "/Game/Model_Assets/CharsProps/MOD_PistolRay";
 
-	/// <summary>What the animations of hands call it.</summary>
-	string ClipName => isCamera ? "Flashbeacon" : "FAZERGUN";
+	/// <summary>The weapon of s&amp;box that's held the same way. The camera goes between two hands.</summary>
+	string Rig => isCamera ? "physgun" : "usp";
 
-	/// <summary>Where the game puts the model on the socket.</summary>
-	Transform Place => isCamera ? Space.Place( new( new( 10, 0, 0 ), new Rotation( 0, 0, 0.70711f, 0.70711f ) ) ) : Space.Place( new( new( 5.81f, 0, 3.79f ), Rotation.Identity ) );
+	/// <summary>Where the model is from the bone that holds that weapon.</summary>
+	Transform Grip => isCamera ? new( new( -0.8f, 3.4f, -1.6f ), Rotation.FromYaw( 90 ) ) : new( new( 4.9f, 0, -0.4f ), Rotation.Identity );
 
-	/// <summary>Where light comes out, from the socket too.</summary>
-	Vector3 Muzzle => Space.Position( isCamera ? new( 0, 10, 12.1f ) : new( 15.51f, 0, 5.92f ) );
+	/// <summary>The camera would be too low to see its back.</summary>
+	Vector3 ViewOffset => isCamera ? new( 1, 0, 1.5f ) : Vector3.Zero;
+
+	float Kick => isCamera ? 0.4f : 0;
+
+	/// <summary>Where the model is from the hand of someone else.</summary>
+	Transform Place => isCamera ? new( new( 1, 0, -1 ), Rotation.FromYaw( 90 ) ) : new( new( 4.9f, 0, -0.4f ), Rotation.Identity );
+
+	/// <summary>Where light comes out of the model.</summary>
+	Vector3 Muzzle => isCamera ? new( 0, -3.3f, 3.5f ) : new( 6.2f, 0, 2.3f );
 
 	protected override ResourceLoader ResolveChild( string name, out ResourceType type )
 	{
@@ -55,7 +58,7 @@ internal sealed class EquipmentPrefab( bool isCamera ) : ResourceLoader<Mount>
 			item.PickupRenderer = pickup;
 			item.DisplayName = Title;
 			item.PreferredSlot = isCamera ? 5 : 1;
-			item.HoldType = WeaponHolds.Pistol;
+			item.HoldType = isCamera ? "camera" : WeaponHolds.Pistol;
 			item.ViewModelPrefab = GameObject.GetPrefab( $"{Path}/view.prefab" );
 			item.WorldModelPrefab = GameObject.GetPrefab( $"{Path}/held.prefab" );
 			item.PrimaryDelay = 0.35f;
@@ -94,30 +97,36 @@ internal sealed class EquipmentPrefab( bool isCamera ) : ResourceLoader<Mount>
 		protected override object Load()
 		{
 			if ( Host.PathOf( item.ItemPath ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return null;
-			var hand = isView && Host.PathOf( HandModel ) is { } handPath ? Model.Load( handPath ) : null;
 			var builder = new PrefabBuilder().WithName( Path );
 			using ( builder.Scope() )
 			{
 				Game.ActiveScene.Enabled = false;
 				var go = new GameObject( true, isView ? "View model" : "Held model" );
 				var held = new GameObject( go, true, "Item" );
-				var visual = new GameObject( held, true, "Model" ) { LocalTransform = item.Place };
-				var renderer = visual.AddComponent<ModelRenderer>();
+				if ( !isView ) held.LocalTransform = item.Place;
+				var renderer = held.AddComponent<ModelRenderer>();
 				renderer.Model = model;
 				var muzzle = new GameObject( held, true, "Muzzle" ) { LocalPosition = item.Muzzle };
 				BaseWeaponModel appearance;
-				if ( hand is not null )
+				if ( isView )
 				{
-					var arm = new GameObject( go, true, "Hand" ).AddComponent<SkinnedModelRenderer>();
-					arm.Model = hand;
-					arm.UseAnimGraph = false;
-					Overlay( arm );
+					var pose = new GameObject( go, true, "Pose" ) { LocalPosition = item.ViewOffset }.AddComponent<SkinnedModelRenderer>();
+					pose.Model = Model.Load( $"weapons/{item.Rig}/v_{item.Rig}.vmdl" );
+					Overlay( pose );
+					pose.RenderOptions.Overlay = false;
+					var hands = new GameObject( pose.GameObject, true, "Hands" ).AddComponent<SkinnedModelRenderer>();
+					hands.Model = Model.Load( HandsModel );
+					hands.BoneMergeTarget = pose;
+					hands.UseAnimGraph = false;
+					Overlay( hands );
 					Overlay( renderer );
 					var view = go.AddComponent<EquipmentView>();
-					view.Item = item.ClipName;
+					view.Graph = $"weapons/{item.Rig}/animations/{item.Rig}.ag";
 					view.Held = held;
-					view.Grip = prop;
-					view.Renderer = arm;
+					view.Grip = item.Grip;
+					view.Kick = item.Kick;
+					view.Hands = hands;
+					view.Renderer = pose;
 					appearance = view;
 				}
 				else appearance = go.AddComponent<BaseWeaponModel>();
