@@ -150,6 +150,7 @@ internal sealed class PakFile : IDisposable
 
 	/// <summary>How a file is compressed, or null if it isn't.</summary>
 	public string MethodOf( string path ) => Find( path ).Method;
+	public long SizeOf( string path ) => Find( path ).Size;
 	public byte[] Read( string path ) => Read( path, 0, checked((int)Find( path ).Size) );
 
 	public byte[] Read( string path, long offset, int size )

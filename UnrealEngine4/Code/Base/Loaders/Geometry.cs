@@ -102,6 +102,35 @@ internal static class Geometry
 		}
 	}
 
+	/// <summary>Adds the same shapes to what weapons hit.</summary>
+	public static void AddHitboxes( HitboxSetBuilder set, string bone, string[] tags, CollisionShapes shapes, Transform transform )
+	{
+		var size = transform.Scale.Abs();
+		float round = Math.Max( size.x, Math.Max( size.y, size.z ) );
+		int count = 0;
+		string Name() => $"{bone}_{count++}";
+		foreach ( var hull in shapes.Hulls )
+		{
+			Vector3[] points = [.. hull.Points.Select( p => transform.PointToWorld( hull.Transform.PointToWorld( p ) ) )];
+			set.AddHull( Name(), bone, points ).AddTags( tags );
+		}
+		foreach ( var box in shapes.Boxes )
+		{
+			var corners = new Vector3[8];
+			for ( int i = 0; i < 8; i++ )
+				corners[i] = transform.PointToWorld( box.Transform.PointToWorld( box.Extents * new Vector3( (i & 1) * 2 - 1, (i >> 1 & 1) * 2 - 1, (i >> 2) * 2 - 1 ) ) );
+			set.AddHull( Name(), bone, corners ).AddTags( tags );
+		}
+		foreach ( var sphere in shapes.Spheres )
+			set.AddSphere( Name(), bone, new( transform.PointToWorld( sphere.Center ), sphere.Radius * round ) ).AddTags( tags );
+		foreach ( var capsule in shapes.Capsules )
+		{
+			Vector3 start = transform.PointToWorld( capsule.Start ), end = transform.PointToWorld( capsule.End );
+			if ( start.AlmostEqual( end, 0.01f ) ) set.AddSphere( Name(), bone, new( start, capsule.Radius * round ) ).AddTags( tags );
+			else set.AddCapsule( Name(), bone, new( start, end, capsule.Radius * round ) ).AddTags( tags );
+		}
+	}
+
 	/// <summary>Adds the triangles of a mesh, which only what doesn't move can have.</summary>
 	public static void AddTriangles( PhysicsBodyBuilder body, MeshLod mesh, Transform transform )
 	{

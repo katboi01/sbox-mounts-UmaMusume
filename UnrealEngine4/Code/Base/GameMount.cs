@@ -18,6 +18,7 @@ public abstract class GameMount : BaseGameMount
 	PakFile pak;
 	readonly Dictionary<string, ResourceLoader> resources = new( StringComparer.OrdinalIgnoreCase );
 	readonly List<string> animations = [];
+	readonly List<string> soundEvents = [];
 	Lazy<ILookup<string, string>> animationsBySkeleton;
 	internal AssetLibrary Library { get; private set; }
 
@@ -35,6 +36,7 @@ public abstract class GameMount : BaseGameMount
 		animationsBySkeleton = null;
 		resources.Clear();
 		animations.Clear();
+		soundEvents.Clear();
 	}
 
 	protected override Task Mount( MountContext context )
@@ -73,6 +75,11 @@ public abstract class GameMount : BaseGameMount
 				animations.Add( name );
 				continue;
 			}
+			if ( type == "AkAudioEvent" )
+			{
+				soundEvents.Add( name[(name.LastIndexOf( '/' ) + 1)..] );
+				continue;
+			}
 			(ResourceType kind, ResourceLoader loader) = type switch
 			{
 				"Texture2D" or "TextureCube" => (ResourceType.Texture, (ResourceLoader)new TextureLoader( name, export )),
@@ -91,12 +98,19 @@ public abstract class GameMount : BaseGameMount
 		animationsBySkeleton = new( () => animations
 			.Select( name => (Name: name, Skeleton: AnimationProperties( name ).Reference( "Skeleton" ).Package) )
 			.Where( x => x.Skeleton is not null ).ToLookup( x => x.Skeleton, x => x.Name, StringComparer.OrdinalIgnoreCase ) );
+		AddExtras( context, pak, soundEvents );
 		IsMounted = true;
 		return Task.CompletedTask;
 	}
 
 	static bool IsAsset( string type ) => type is "Texture2D" or "TextureCube" or "Material" or "MaterialInstanceConstant" or "StaticMesh" or "SkeletalMesh"
-		or "SoundWave" or "AnimSequence" or "World";
+		or "SoundWave" or "AnimSequence" or "AkAudioEvent" or "World";
+
+	/// <summary>Adds what a game has besides its assets, such as characters that move by themselves.</summary>
+	internal virtual void AddExtras( MountContext context, PakFile pak, IReadOnlyList<string> soundEvents ) { }
+
+	/// <summary>The path here of a package of the game.</summary>
+	internal string PathOf( string package ) => resources.GetValueOrDefault( package )?.Path;
 
 	PropertyBag AnimationProperties( string name )
 	{
@@ -106,6 +120,12 @@ public abstract class GameMount : BaseGameMount
 
 	/// <summary>The names of the packages with animations for a skeleton.</summary>
 	internal IEnumerable<string> AnimationsFor( ObjectRef skeleton ) => skeleton.IsNull ? [] : animationsBySkeleton.Value[skeleton.Package].Order();
+
+	/// <summary>Whether an animation goes along with a model on the same skeleton. Several characters can share one.</summary>
+	internal virtual bool IsAnimationOf( string model, string animation ) => true;
+
+	/// <summary>The names that bones have here. They're those of the citizen where a game's characters are built alike.</summary>
+	internal virtual string[] BoneNames( string[] bones ) => bones;
 
 	internal string PathOf( ObjectRef asset ) => asset.IsNull ? null : resources.GetValueOrDefault( asset.Package )?.Path;
 	internal ResourceLoader LoaderFor( ObjectRef asset ) => asset.IsNull ? null : resources.GetValueOrDefault( asset.Package );
@@ -127,6 +147,9 @@ public abstract class GameMount : BaseGameMount
 
 	/// <summary>Whether a blueprint only shows up at certain moments of the game, though nothing in its level says so.</summary>
 	internal virtual bool IsHidden( string blueprint ) => false;
+
+	/// <summary>Whether objects of a class are in places where players can stand, for levels without a start.</summary>
+	internal virtual bool IsStandInStart( string type ) => false;
 
 	/// <summary>Whether rooms have the shapes of their walls in collisions, unlike in games where players have no body.</summary>
 	internal virtual bool HasSolidRooms => false;

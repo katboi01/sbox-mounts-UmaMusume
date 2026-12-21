@@ -26,29 +26,23 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 	protected override void BuildScene()
 	{
 		geometry = new();
-		start = null;
+		start = standIn = null;
 		try
 		{
 			var levels = new List<(LevelData Level, Transform Origin)>();
-			var clock = System.Diagnostics.Stopwatch.StartNew();
 			Visit( package, Transform.Zero, levels );
-			long tVisit = clock.ElapsedMilliseconds;
 			ReadShapes( levels );
-			long tShapes = clock.ElapsedMilliseconds;
 			foreach ( var (level, origin) in levels ) Add( level, origin );
-			long tAdd = clock.ElapsedMilliseconds;
 			var world = new GameObject( true, "World" );
 			models = geometry.Build( world, Path );
-			long tBuild = clock.ElapsedMilliseconds;
 			physics = geometry.CreatePhysics( Path );
-			Log.Info( $"TIMING {Path}: visit {tVisit} shapes {tShapes - tVisit} add {tAdd - tShapes} build {tBuild - tAdd} physics {clock.ElapsedMilliseconds - tBuild}" );
 			if ( physics is not null )
 			{
 				var collider = world.AddComponent<PhysicsCollider>();
 				collider.Physics = physics;
 				collider.Static = true;
 			}
-			if ( start is { } place ) AddSpawn( place );
+			if ( (start ?? standIn) is { } place ) AddSpawn( place );
 			new GameObject( true, "Ambient light" ).AddComponent<AmbientLight>().Color = Color.White * Host.Ambience;
 		}
 		finally
@@ -136,6 +130,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 				FindStart( level, actor, origin );
 				continue;
 			}
+			if ( Host.IsStandInStart( actor.Class ) ) FindStandIn( level, actor, origin );
 			if ( actor.Properties.Get( "bHidden", false ) || Host.IsHidden( actor.Class ) ) continue;
 			foreach ( var component in actor.Components )
 			{
@@ -438,6 +433,14 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		var root = actor.Properties.Reference( "RootComponent" );
 		if ( (actor.Components.Find( c => c.Export == root.Export ) ?? actor.Components.FirstOrDefault()) is { } component )
 			start = level.Place( component ).Within( origin );
+	}
+
+	/// <summary>Where players can start if there's no place for that.</summary>
+	Transform? standIn;
+
+	void FindStandIn( LevelData level, LevelData.Actor actor, Transform origin )
+	{
+		if ( standIn is null && actor.Components.FirstOrDefault() is { } component ) standIn = level.Place( component ).Within( origin );
 	}
 
 	static readonly BBox player = new( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 72 ) );

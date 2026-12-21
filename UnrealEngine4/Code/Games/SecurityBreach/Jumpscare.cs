@@ -1,0 +1,121 @@
+namespace UnrealEngine4.SecurityBreach;
+
+/// <summary>
+/// What a player sees as an animatronic gets them. The game's animations move the camera along with the character. It's a camera of its own,
+/// since players that died already have one that looks at their body. Only the victim's machine has this.
+/// </summary>
+[Title( "Jumpscare" ), Category( "Security Breach" )]
+public sealed class Jumpscare : Component
+{
+	const float Length = 2, FadeTime = 0.15f, LungeTime = 0.5f;
+	const float LightInner = 15.2f, LightOuter = 32;
+
+	/// <summary>How far the light is behind the camera.</summary>
+	const float LightDistance = 21;
+
+	SkinnedModelRenderer renderer;
+
+	/// <summary>Whoever did it, who would be there twice.</summary>
+	SkinnedModelRenderer killer;
+	int frames;
+	CameraComponent camera;
+	SpotLight light;
+	Animatronic animatronic;
+	Vector3 eyes;
+	SoundHandle sound;
+	TimeSince start = 0;
+
+	internal static void Show( Scene scene, Animatronic animatronic, Model model, Transform place, List<string> sounds, SkinnedModelRenderer killer )
+	{
+		if ( Application.IsHeadless || animatronic is null || model is null ) return;
+		foreach ( var old in scene.GetAllComponents<Jumpscare>().ToArray() ) old.GameObject.Destroy();
+		using var scope = scene.Push();
+		var root = new GameObject( true, "Jumpscare" ) { NetworkMode = NetworkMode.Never, WorldTransform = place };
+		root.Flags |= GameObjectFlags.NotSaved;
+		var body = new GameObject( root, true, "model" ) { LocalRotation = Rotation.LookAt( SkeletalModelLoader.Forward ).Inverse };
+		var scare = root.AddComponent<Jumpscare>();
+		scare.animatronic = animatronic;
+		scare.killer = killer;
+		if ( killer.IsValid() ) killer.RenderOptions.Game = false;
+		scare.renderer = body.AddComponent<SkinnedModelRenderer>();
+		scare.renderer.Model = model;
+		scare.renderer.UseAnimGraph = false;
+		scare.eyes = Animatronic.Eyes( model );
+
+		var view = new GameObject( root, true, "camera" );
+		scare.camera = view.AddComponent<CameraComponent>();
+		scare.camera.IsMainCamera = false;
+		// There's nothing to see until the clip has started.
+		scare.camera.Enabled = false;
+		scare.camera.Priority = 1000;
+		scare.camera.ZNear = 1;
+		scare.camera.FieldOfView = 75;
+		// The body of the victim would be in the way.
+		scare.camera.RenderExcludeTags.Add( "ragdoll" );
+		scare.camera.RenderExcludeTags.Add( "firstperson" );
+		scare.light = new GameObject( view, true, "light" ) { LocalPosition = Vector3.Backward * LightDistance }.AddComponent<SpotLight>();
+		scare.light.ConeInner = LightInner;
+		scare.light.ConeOuter = LightOuter;
+		scare.light.Radius = 400;
+		scare.light.LightColor = new Color( 1, 0.9f, 0.78f ) * 1.2f;
+
+		scare.sound = Sounds.Play( root, sounds, isLocal: true );
+	}
+
+	protected override void OnUpdate()
+	{
+		if ( start > Length + FadeTime )
+		{
+			sound?.Stop( 0.5f );
+			GameObject.Destroy();
+			return;
+		}
+		if ( renderer.SceneModel is null ) return;
+		var sequence = renderer.Sequence;
+		string clip = animatronic.Jumpscare ?? animatronic.Run;
+		if ( sequence.Name != clip )
+		{
+			sequence.Name = clip;
+			sequence.Looping = animatronic.Jumpscare is null;
+			sequence.Time = 0;
+		}
+	}
+
+	protected override void OnPreRender()
+	{
+		Place();
+		if ( frames++ == 2 ) camera.Enabled = true;
+	}
+
+	protected override void OnDestroy()
+	{
+		if ( killer.IsValid() ) killer.RenderOptions.Game = true;
+	}
+
+	void Place()
+	{
+		if ( !renderer.IsValid() || !camera.IsValid() ) return;
+		Transform view;
+		if ( animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) ) view = bone.WithRotation( bone.Rotation * Turn( animatronic.Camera ) );
+		else
+		{
+			// Without a clip for this, he runs into the camera.
+			float distance = MathX.Lerp( 110, 26, Math.Clamp( start / LungeTime, 0, 1 ) );
+			var body = renderer.WorldTransform;
+			var face = body.PointToWorld( eyes );
+			var forward = body.Rotation * SkeletalModelLoader.Forward;
+			view = new( face + forward * distance, Rotation.LookAt( -forward ) );
+		}
+		// The game shakes the camera all along.
+		float time = Time.Now * 2 * MathF.PI / 0.15f;
+		view.Rotation *= Rotation.From( MathF.Sin( time ) * 0.5f, MathF.Sin( time * 0.7f + 1 ) * 0.5f, MathF.Sin( time * 1.3f + 2 ) * 0.7f );
+		camera.WorldTransform = view.WithScale( 1 );
+	}
+
+	/// <summary>The bone that the game's animations move the camera with.</summary>
+	internal static bool FindCamera( SkinnedModelRenderer renderer, out Transform place ) =>
+		renderer.TryGetBoneTransform( "Jumpscare_jnt", out place ) || renderer.TryGetBoneTransform( "Jumpscare_Jnt", out place );
+
+	/// <summary>From a rotation of the game to one here.</summary>
+	internal static Rotation Turn( Rotation rotation ) => Formats.Space.Rotate( rotation );
+}

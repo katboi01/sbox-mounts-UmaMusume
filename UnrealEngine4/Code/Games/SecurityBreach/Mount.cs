@@ -1,3 +1,5 @@
+using UnrealEngine4.Formats;
+
 namespace UnrealEngine4.SecurityBreach;
 
 public sealed class Mount : GameMount
@@ -46,7 +48,30 @@ public sealed class Mount : GameMount
 		["BalloonWorldMap"] = "Balloon World"
 	};
 
+	/// <summary>Folders with the animations of the characters that share a skeleton. Together, they last for more than an hour.</summary>
+	static readonly Dictionary<string, string> animators = new()
+	{
+		["Glamrock_Freddy"] = "Freddy",
+		["Glamrock_Chica"] = "Chica",
+		["Montgomery_Gator"] = "Monty",
+		["Glamrock_Roxy"] = "Roxy",
+		["Shattered_Chica"] = "ShatteredChica",
+		["Shattered_Montgomery"] = "ShatteredMonty",
+		["Shattered_Roxy"] = "Shattered_Roxy"
+	};
+
+	internal override string[] BoneNames( string[] bones ) => CharacterBones.Rename( bones );
+
+	internal override bool IsAnimationOf( string model, string animation )
+	{
+		foreach ( var (character, folder) in animators )
+			if ( model.Contains( character ) ) return animation.StartsWith( $"/Game/Animations/{folder}/" ) && !animation.Contains( "/VO/" );
+		return true;
+	}
+
 	internal override bool HasSolidRooms => true;
+
+	internal override bool IsStandInStart( string type ) => type is "SaveGameActor_C" or "FNAFAISpawnPoint" or "MoonmanSpawnPoint";
 
 	internal override bool IsMaster( string name ) => name.Contains( '/' + Master, StringComparison.OrdinalIgnoreCase );
 
@@ -55,4 +80,50 @@ public sealed class Mount : GameMount
 		name = name.Replace( Master, "" ).Replace( "MAP_", "" );
 		return areas.GetValueOrDefault( name ) ?? name.Replace( '_', ' ' );
 	}
+
+	readonly Dictionary<uint, string> sounds = [];
+
+	/// <summary>The sounds of Wwise's events, which aren't assets of the engine.</summary>
+	internal WwiseBanks Banks { get; private set; }
+
+	internal override void AddExtras( MountContext context, PakFile pak, IReadOnlyList<string> soundEvents )
+	{
+		Banks = new( pak, "fnaf9/Content/WwiseAudio/Windows/" );
+		// Many events share sounds. Each goes with the first event that plays it.
+		foreach ( var name in soundEvents )
+		{
+			uint[] added = [.. Banks.Sounds( name ).Where( id => !sounds.ContainsKey( id ) )];
+			for ( int i = 0; i < added.Length; i++ )
+			{
+				var loader = new WwiseSoundLoader( added[i] );
+				context.Add( ResourceType.Sound, added.Length == 1 ? $"Audio/{name}" : $"Audio/{name}/{i + 1:00}", loader );
+				sounds[added[i]] = loader.Path;
+			}
+		}
+
+		foreach ( var animatronic in Animatronic.All )
+			foreach ( bool isEnemy in new[] { false, true } )
+			{
+				var loader = new AnimatronicPrefab( animatronic, isEnemy );
+				context.Add( ResourceType.PrefabFile, $"npc/{animatronic.Name}{(isEnemy ? "_enemy" : "")}.prefab", loader );
+				loader.Tags.Add( "npc" );
+			}
+		foreach ( bool isCamera in new[] { false, true } )
+		{
+			var loader = new EquipmentPrefab( isCamera );
+			context.Add( ResourceType.PrefabFile, $"weapons/{(isCamera ? "faz_camera" : "fazer_blaster")}.prefab", loader );
+			loader.Tags.Add( "weapon" );
+		}
+	}
+
+	protected override void Shutdown()
+	{
+		sounds.Clear();
+		Banks = null;
+		base.Shutdown();
+	}
+
+	/// <summary>The sounds that one layer of an event picks from. There are none if they can't be decoded.</summary>
+	internal List<string> SoundPaths( string name, params string[] switches ) =>
+		[.. (Banks.Layers( name, switches ).FirstOrDefault() ?? []).Select( id => sounds.GetValueOrDefault( id ) ).Where( path => path is not null )];
 }

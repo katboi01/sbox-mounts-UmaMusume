@@ -13,9 +13,15 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	/// <summary>Ball joints can't bend further.</summary>
 	const float WidestSwing = 89;
 
+	/// <summary>The way that characters face, which is along Y in Unreal.</summary>
+	public static readonly Vector3 Forward = new( 0, -1, 0 );
+
 	sealed class Bone
 	{
 		public string Name;
+
+		/// <summary>The bone's name in the game, by which its animations and shapes know it.</summary>
+		public string Source;
 		public int Parent;
 		public Transform Local;
 
@@ -33,18 +39,21 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	{
 		var data = SkeletalMeshData.Read( Host.Library.Open( package ), export );
 		var bones = ReadBones( data );
+		var names = Host.BoneNames( [.. bones.Select( b => b.Source )] );
+		for ( int i = 0; i < bones.Length; i++ ) bones[i].Name = names[i];
 		var builder = Model.Builder.WithName( Path );
 		foreach ( var bone in bones ) builder.AddBone( bone.Name, bone.Pose.Position, bone.Pose.Rotation, bone.Parent < 0 ? null : bones[bone.Parent].Name );
 		if ( data.Lod is { } lod )
 			foreach ( var section in lod.Sections ) AddMesh( builder, data, lod, section );
 		if ( Host.Library.Open( data.PhysicsAsset.Package ) is { } physics ) AddRagdoll( builder, bones, physics );
+		AddEyes( builder, bones );
 
 		if ( Host.Library.TryFind( data.Skeleton, out var skeletonPackage, out int skeleton ) )
 		{
 			var tree = SkeletonData.Read( skeletonPackage, skeleton );
 			var modes = skeletonPackage.Properties( skeleton ).Array<PropertyBag>( "BoneTree" )
 				.Select( b => b.Get( "TranslationRetargetingMode", "EBoneTranslationRetargetingMode::Animation" ).EndsWith( "::Skeleton" ) ).ToArray();
-			foreach ( var name in Host.AnimationsFor( data.Skeleton ) ) AddAnimation( builder, bones, tree, modes, name );
+			foreach ( var name in Host.AnimationsFor( data.Skeleton ).Where( name => Host.IsAnimationOf( package, name ) ) ) AddAnimation( builder, bones, tree, modes, name );
 		}
 		return builder.Create();
 	}
@@ -61,9 +70,41 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			world[i].TryDecompose( out var pose );
 			pose.Scale = 1;
 			Matrix4x4.Invert( world[i], out var inverse );
-			bones[i] = new() { Name = name, Parent = parent, Local = local, Pose = pose, Offset = pose.ToMatrix() * inverse };
+			bones[i] = new() { Source = name, Parent = parent, Local = local, Pose = pose, Offset = pose.ToMatrix() * inverse };
 		}
 		return bones;
+	}
+
+	/// <summary>The point between the eyes, where cameras and others look at.</summary>
+	static void AddEyes( ModelBuilder builder, Bone[] bones )
+	{
+		var head = Array.Find( bones, b => b.Name == "head" );
+		if ( head is null ) return;
+		var eyes = bones.Where( b => b.Name is "eye_L" or "eye_R" ).Select( b => b.Pose.Position ).ToArray();
+		var place = eyes.Length == 2 ? (eyes[0] + eyes[1]) / 2 : head.Pose.Position;
+		builder.AddAttachment( "eyes", head.Pose.PointToLocal( place ), head.Pose.Rotation.Inverse * Rotation.LookAt( Forward ), "head" );
+		builder.WithEyePosition( place );
+	}
+
+	/// <summary>The tags of the citizen for parts of the body, so weapons know what they hit.</summary>
+	static string[] HitboxTags( string bone )
+	{
+		string side = bone.EndsWith( "_L" ) ? "left" : bone.EndsWith( "_R" ) ? "right" : null;
+		string[] tags = (side is null ? bone : bone[..^2]) switch
+		{
+			"pelvis" => ["stomach", "pelvis"],
+			"spine_0" => ["spine", "stomach"],
+			"spine_1" or "spine_2" => ["spine", "chest"],
+			"head" => ["head"],
+			"arm_upper" => ["arm", "upper"],
+			"arm_lower" => ["arm", "lower"],
+			"hand" => ["hand"],
+			"leg_upper" => ["leg", "upper"],
+			"leg_lower" => ["leg", "lower"],
+			"ankle" => ["leg", "ankle"],
+			_ => []
+		};
+		return side is null || tags.Length == 0 ? tags : [.. tags, side];
 	}
 
 	void AddMesh( ModelBuilder builder, SkeletalMeshData data, MeshLod lod, MeshSection section )
@@ -123,7 +164,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		foreach ( var track in data.Tracks )
 		{
 			if ( track.Bone >= tree.Length ) continue; // the engine works these out while playing
-			int bone = Array.FindIndex( bones, b => b.Name.Equals( tree[track.Bone].Name, StringComparison.OrdinalIgnoreCase ) );
+			int bone = Array.FindIndex( bones, b => b.Source.Equals( tree[track.Bone].Name, StringComparison.OrdinalIgnoreCase ) );
 			if ( bone >= 0 ) tracks[bone] = (track, track.Bone < keepsPosition.Length && keepsPosition[track.Bone]);
 		}
 
@@ -162,6 +203,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		var parts = new List<(PhysicsBodyBuilder Body, BBox Bounds, float Mass, float Carried, float Reach)>();
 		var surface = Surface.FindByName( "metal" );
 		var setups = properties.Array<ObjectRef>( "SkeletalBodySetups" ).ToArray();
+		HitboxSetBuilder hitboxes = null;
 		var order = new int[setups.Length];
 		Array.Fill( order, -1 );
 		for ( int i = 0; i < setups.Length; i++ )
@@ -169,16 +211,19 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			var reference = setups[i];
 			if ( reference.Export < 0 ) continue;
 			var setup = physics.Properties( reference.Export );
-			var bone = Array.Find( bones, b => b.Name.Equals( setup.Get<string>( "BoneName" ), StringComparison.OrdinalIgnoreCase ) );
+			var bone = Array.Find( bones, b => b.Source.Equals( setup.Get<string>( "BoneName" ), StringComparison.OrdinalIgnoreCase ) );
 			var shapes = CollisionShapes.Read( setup );
-			if ( bone is null || shapes.IsEmpty || bodies.ContainsKey( bone.Name ) ) continue;
+			if ( bone is null || shapes.IsEmpty || bodies.ContainsKey( bone.Source ) ) continue;
 			// Shapes are smaller or larger along with the bone.
 			Matrix4x4.Invert( bone.Offset, out var scaled );
 			scaled.TryDecompose( out var size );
 			float mass = Math.Max( Volume( shapes ) * size.Scale.x * size.Scale.y * size.Scale.z * Density, LightestLimb );
 			var body = builder.AddBody( mass, surface, bone.Name ).SetBindPose( bone.Pose ).SetDamping( 0.5f, 5 );
-			Geometry.AddShapes( body, shapes, new( Vector3.Zero, Rotation.Identity, size.Scale ) );
-			bodies[bone.Name] = order[i] = bodies.Count;
+			var place = new Transform( Vector3.Zero, Rotation.Identity, size.Scale );
+			Geometry.AddShapes( body, shapes, place );
+			hitboxes ??= builder.AddHitboxSet( "default" );
+			Geometry.AddHitboxes( hitboxes, bone.Name, HitboxTags( bone.Name ), shapes, place );
+			bodies[bone.Source] = order[i] = bodies.Count;
 			parts.Add( (body, Bounds( shapes, size.Scale ), mass, 0, 0) );
 		}
 
