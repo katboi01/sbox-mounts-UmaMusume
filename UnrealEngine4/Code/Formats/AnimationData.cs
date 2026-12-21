@@ -57,16 +57,30 @@ internal sealed class AnimationData
 		reader.Skip( 4 ); // size without compression
 		var bones = reader.Array( reader.Int32, 4 );
 		reader.Array( reader.Name, 8 ); // curves
+		byte[] keys = null;
+		if ( package.Version >= EngineVersion.V4_27 )
+		{
+			// The keys are before what says how to read them.
+			keys = ReadBytes();
+			var codec = reader.String();
+			reader.String(); // codec of the curves
+			reader.Skip( reader.Count() );
+			if ( codec.Contains( "ACL" ) ) throw new NotSupportedException( $"Animations as {codec} aren't supported." );
+		}
+		int frames = keys is null ? 0 : reader.Int32();
 		var encoding = (Encoding)reader.Byte();
 		var positionFormat = (Compression)reader.Byte();
 		var rotationFormat = (Compression)reader.Byte();
 		var scaleFormat = (Compression)reader.Byte();
-		int frames = reader.Int32();
+		if ( keys is null ) frames = reader.Int32();
+		else reader.Skip( 4 ); // size of the keys
 		int offsetCount = reader.Int32(), scaleOffsetCount = reader.Int32(), scaleStride = reader.Int32();
-		reader.Skip( 4 ); // size of the keys
-		int size = reader.Int32();
-		if ( reader.Bool() ) throw new NotSupportedException( "Animations in bulk data aren't supported." );
-		var data = new ByteReader( reader.Bytes( size ).ToArray() );
+		if ( keys is null )
+		{
+			reader.Skip( 4 ); // size of the keys
+			keys = ReadBytes();
+		}
+		var data = new ByteReader( keys );
 		var offsets = data.Integers( offsetCount );
 		var scaleOffsets = data.Integers( scaleOffsetCount );
 		int start = data.Position;
@@ -97,6 +111,12 @@ internal sealed class AnimationData
 			IsAdditive = properties.Get( "AdditiveAnimType", "AAT_None" ) != "AAT_None",
 			Tracks = tracks
 		};
+
+		byte[] ReadBytes()
+		{
+			int size = reader.Int32();
+			return reader.Bool() ? reader.Bulk().Read() : reader.Bytes( size ).ToArray();
+		}
 
 		// Tracks that have a format each. The mask has the components that are written, and whether there are times.
 		Keys<T> ReadTrack<T>( int offset, Func<ByteReader, Compression, int, Vector3, Vector3, T> read )
@@ -132,7 +152,7 @@ internal sealed class AnimationData
 			if ( format == Compression.IntervalFixed32NoW ) (low, range) = (data.Vector3(), data.Vector3());
 			var values = new T[count];
 			for ( int i = 0; i < count; i++ ) values[i] = read( data, format, -1, low, range );
-			return new( values, encoding == Encoding.VariableKeys ? ReadFrames( count ) : null );
+			return new( values, encoding == Encoding.VariableKeys && count > 1 ? ReadFrames( count ) : null );
 		}
 
 		float[] ReadFrames( int count )

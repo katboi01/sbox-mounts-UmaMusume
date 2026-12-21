@@ -1,5 +1,8 @@
 namespace UnrealEngine4.Formats;
 
+/// <summary>The engine that a game was made with. Its files don't say it.</summary>
+internal enum EngineVersion { V4_23, V4_27 }
+
 /// <summary>
 /// An object, by the package that it's in and its name there. Parts of other objects can share a name, so
 /// <paramref name="Export"/> is the place in the table if the object is in the package that refers to it, or -1.
@@ -20,7 +23,6 @@ internal readonly record struct ObjectRef( string Package, string Name, string C
 
 /// <summary>
 /// A cooked package: a .uasset or .umap with the tables, a .uexp with the objects, and sometimes a .ubulk with large data.
-/// Cooked packages don't say which engine they're for. This reads what 4.23 writes.
 /// </summary>
 internal sealed class UnrealPackage
 {
@@ -32,6 +34,7 @@ internal sealed class UnrealPackage
 
 	/// <summary>The name that other packages know it by, like /Game/Models/Chair.</summary>
 	public string Name { get; }
+	public EngineVersion Version { get; }
 	public string[] Names { get; }
 	public Import[] Imports { get; }
 	public Export[] Exports { get; }
@@ -40,10 +43,11 @@ internal sealed class UnrealPackage
 	readonly int headerSize;
 	readonly long bulkStart;
 
-	public UnrealPackage( PakFile pak, string file, string name )
+	public UnrealPackage( PakFile pak, string file, string name, EngineVersion engine )
 	{
 		this.pak = pak;
 		Name = name;
+		Version = engine;
 		this.file = file[..file.LastIndexOf( '.' )];
 
 		var reader = new ByteReader( pak.Read( file ) );
@@ -177,7 +181,7 @@ internal sealed class UnrealPackage
 
 	public void ReadBulk( BulkData bulk, Span<byte> data )
 	{
-		long offset = bulk.Offset + bulkStart;
+		long offset = bulk.Offset + (bulk.IsRelative ? bulkStart : 0);
 		if ( bulk.IsOptional ) pak.Read( $"{file}.uptnl", offset, data );
 		else if ( bulk.IsSeparate ) pak.Read( $"{file}.ubulk", offset, data );
 		else pak.Read( $"{file}.uexp", offset - headerSize, data );

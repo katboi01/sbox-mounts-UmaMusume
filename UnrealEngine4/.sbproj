@@ -11,7 +11,9 @@
   "PackageReferences": [],
   "EditorReferences": null,
   "Mounts": [
-    "fnafvr"
+    "fnafvr",
+    "fnafvr2",
+    "fnafsb"
   ],
   "IsStandaloneOnly": false,
   "AI": {

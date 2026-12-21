@@ -122,6 +122,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		var tracks = new (AnimationData.Track Track, bool KeepsPosition)[bones.Length];
 		foreach ( var track in data.Tracks )
 		{
+			if ( track.Bone >= tree.Length ) continue; // the engine works these out while playing
 			int bone = Array.FindIndex( bones, b => b.Name.Equals( tree[track.Bone].Name, StringComparison.OrdinalIgnoreCase ) );
 			if ( bone >= 0 ) tracks[bone] = (track, track.Bone < keepsPosition.Length && keepsPosition[track.Bone]);
 		}

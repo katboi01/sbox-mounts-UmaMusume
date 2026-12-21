@@ -36,6 +36,7 @@ internal sealed class StaticMeshData
 			{
 				var section = new MeshSection( reader.Int32(), reader.Int32(), reader.Int32() * 3, reader.Int32(), reader.Int32() );
 				reader.Skip( 2 * 4 ); // collisions and shadows
+				if ( reader.Package.Version >= EngineVersion.V4_27 ) reader.Skip( 2 * 4 ); // opacity and ray tracing
 				return section;
 			} )
 		};
@@ -43,44 +44,28 @@ internal sealed class StaticMeshData
 		bool isLeftOut = reader.Bool(), isInlined = reader.Bool();
 		if ( (global & 2) == 0 && !isLeftOut )
 		{
-			if ( isInlined ) ReadBuffers( reader, lod, true );
+			if ( isInlined ) ReadBuffers( reader, lod );
 			else
 			{
 				var bulk = reader.Bulk();
-				if ( !bulk.IsEmpty )
-				{
-					ReadBuffers( new ByteReader( bulk.Read() ), lod, false );
-					// Sizes of the buffers, as they would be in the bulk data.
-					reader.Skip( 8 + 4 * 4 + 2 * 4 + 2 * 4 + 6 * 2 * 4 );
-				}
+				if ( !bulk.IsEmpty ) ReadBuffers( new( bulk.Read() ), lod );
+				reader.Skip( reader.Package.Version >= EngineVersion.V4_27 ? 80 : 88 ); // sizes of the buffers, as they would be in the bulk data
 			}
-			if ( lod.Positions?.Length > 0 ) Lod = lod;
+			if ( lod.Positions?.Length > 0 )
+			{
+				// Nothing is needed of what comes after this.
+				Lod = lod;
+				return;
+			}
+			reader.Skip( 3 * 4 ); // sizes of the buffers
 		}
-		reader.Skip( 3 * 4 ); // sizes of the buffers
 	}
 
-	static void ReadBuffers( ByteReader reader, MeshLod lod, bool isFollowed )
+	static void ReadBuffers( ByteReader reader, MeshLod lod )
 	{
-		var (global, type) = reader.StripFlags();
+		reader.StripFlags();
 		lod.ReadVertices( reader );
 		MeshLod.SkipColors( reader );
 		lod.ReadIndices( reader );
-		if ( !isFollowed ) return;
-
-		// Index buffers for special cases and for tessellation.
-		bool hasReversed = (type & 4) == 0;
-		int buffers = 1 + (hasReversed ? 2 : 0) + ((global & 1) == 0 ? 1 : 0) + ((type & 1) == 0 ? 1 : 0);
-		for ( int i = 0; i < buffers; i++ )
-		{
-			reader.Skip( 4 );
-			reader.BulkArray( out _ );
-		}
-		// Samplers for placing particles, for each section and for the whole.
-		for ( int i = 0; i <= lod.Sections.Length; i++ )
-		{
-			reader.Skip( reader.Count( 4 ) * 4 );
-			reader.Skip( reader.Count( 4 ) * 4 );
-			reader.Skip( 4 );
-		}
 	}
 }

@@ -22,10 +22,13 @@ internal sealed class ExportReader( UnrealPackage package, ReadOnlyMemory<byte> 
 /// <summary>Large data that isn't necessarily next to the object it belongs to.</summary>
 internal sealed record BulkData( UnrealPackage Package, uint Flags, int Size, long Offset, byte[] Inline = null )
 {
-	public const uint EndOfFile = 0x1, Unused = 0x20, Compressed = 0x92, SeparateFile = 0x100, Optional = 0x800, LargeSizes = 0x2000;
+	public const uint EndOfFile = 0x1, Unused = 0x20, Compressed = 0x92, SeparateFile = 0x100, Optional = 0x800, LargeSizes = 0x2000, Absolute = 0x10000;
 
 	public bool IsSeparate => (Flags & SeparateFile) != 0;
 	public bool IsOptional => (Flags & Optional) != 0;
+
+	/// <summary>Whether the offset counts from where the bulk data of the package starts, instead of from the start of its file.</summary>
+	public bool IsRelative => (Flags & Absolute) == 0;
 	public bool IsInline => (Flags & (SeparateFile | Optional | EndOfFile | Unused)) == 0;
 	public bool IsEmpty => Size == 0 || (Flags & Unused) != 0;
 

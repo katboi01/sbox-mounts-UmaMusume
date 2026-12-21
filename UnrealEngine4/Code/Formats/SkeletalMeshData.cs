@@ -56,6 +56,11 @@ internal sealed class SkeletalMeshData
 	void ReadLod( ExportReader reader )
 	{
 		var (global, type) = reader.StripFlags();
+		if ( reader.Package.Version >= EngineVersion.V4_27 )
+		{
+			ReadNewLod( reader, (global & 2) != 0 );
+			return;
+		}
 		var lod = new MeshLod { Sections = reader.Array( () => ReadSection( reader ) ) };
 		lod.ReadSizedIndices( reader );
 		reader.Skip( reader.Count( 2 ) * 2 ); // active bones
@@ -67,11 +72,27 @@ internal sealed class SkeletalMeshData
 		Lod = lod;
 	}
 
+	void ReadNewLod( ExportReader reader, bool isStripped )
+	{
+		bool isLeftOut = reader.Bool(), isInlined = reader.Bool();
+		reader.Skip( reader.Count( 2 ) * 2 ); // required bones
+		if ( isStripped || isLeftOut ) return;
+		var lod = new MeshLod { Sections = reader.Array( () => ReadSection( reader ) ) };
+		reader.Skip( reader.Count( 2 ) * 2 ); // active bones
+		reader.Skip( 4 ); // size of the buffers
+		var buffers = isInlined ? reader : new ByteReader( reader.Bulk().Read() );
+		buffers.StripFlags();
+		lod.ReadSizedIndices( buffers );
+		lod.ReadVertices( buffers );
+		lod.ReadPackedWeights( buffers );
+		Lod = lod;
+	}
+
 	static MeshSection ReadSection( ExportReader reader )
 	{
 		var (_, type) = reader.StripFlags();
 		int material = reader.Int16(), firstIndex = reader.Int32(), triangles = reader.Int32();
-		reader.Skip( 4 ); // whether tangents are recomputed
+		reader.Skip( reader.Package.Version >= EngineVersion.V4_27 ? 5 : 4 ); // whether tangents are recomputed, and with which color
 		reader.Skip( 4 ); // shadows
 		int firstVertex = reader.Int32();
 		reader.Skip( reader.Count( 64 ) * 64 ); // cloth

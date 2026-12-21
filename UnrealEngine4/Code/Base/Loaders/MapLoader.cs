@@ -15,7 +15,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 	/// </summary>
 	const float LargestSimple = 48;
 
-	readonly Dictionary<ObjectRef, Shape> shapes = [];
+	readonly System.Collections.Concurrent.ConcurrentDictionary<ObjectRef, Shape> shapes = [];
 	readonly Dictionary<ObjectRef, DecalDefinition> decals = [];
 	readonly HashSet<string> visited = new( StringComparer.OrdinalIgnoreCase );
 	StaticGeometry geometry;
@@ -29,10 +29,19 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		start = null;
 		try
 		{
-			Visit( package, Transform.Zero );
+			var levels = new List<(LevelData Level, Transform Origin)>();
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			Visit( package, Transform.Zero, levels );
+			long tVisit = clock.ElapsedMilliseconds;
+			ReadShapes( levels );
+			long tShapes = clock.ElapsedMilliseconds;
+			foreach ( var (level, origin) in levels ) Add( level, origin );
+			long tAdd = clock.ElapsedMilliseconds;
 			var world = new GameObject( true, "World" );
 			models = geometry.Build( world, Path );
+			long tBuild = clock.ElapsedMilliseconds;
 			physics = geometry.CreatePhysics( Path );
+			Log.Info( $"TIMING {Path}: visit {tVisit} shapes {tShapes - tVisit} add {tAdd - tShapes} build {tBuild - tAdd} physics {clock.ElapsedMilliseconds - tBuild}" );
 			if ( physics is not null )
 			{
 				var collider = world.AddComponent<PhysicsCollider>();
@@ -45,6 +54,8 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		finally
 		{
 			geometry = null;
+			foreach ( var texture in prepared ) texture.Discard();
+			prepared = [];
 			shapes.Clear();
 			decals.Clear();
 			visited.Clear();
@@ -57,10 +68,66 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		physics = null;
 	}
 
-	void Visit( string name, Transform origin )
+	/// <summary>Finds the levels that are loaded along with a level, and reads what's in them.</summary>
+	void Visit( string name, Transform origin, List<(LevelData, Transform)> levels )
 	{
 		if ( !visited.Add( name ) || Host.Library.Open( name ) is not { } source ) return;
 		var level = new LevelData( Host.Library, source );
+		levels.Add( (level, origin) );
+		if ( name != package && Host.IsMaster( package ) ) return;
+		foreach ( var (part, place) in level.Parts() )
+			if ( !Host.IsAlternative( part ) ) Visit( part, place.Within( origin ), levels );
+	}
+
+	/// <summary>Reads the meshes of the levels all at once, which takes most of the time.</summary>
+	void ReadShapes( List<(LevelData Level, Transform Origin)> levels )
+	{
+		var meshes = levels.SelectMany( x => x.Level.Actors ).SelectMany( a => a.Components ).Select( c => c.Properties.Reference( "StaticMesh" ) )
+			.Where( m => !m.IsNull ).Distinct().ToArray();
+		Sandbox.Utility.Parallel.ForEach( meshes, mesh =>
+		{
+			try
+			{
+				ShapeOf( mesh );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"{mesh.Package} can't be read. {e.Message}" );
+				shapes[mesh] = null;
+			}
+		} );
+
+		// Textures take longest to read, and only making them has to happen here.
+		var materials = levels.SelectMany( x => x.Level.Actors ).SelectMany( a => a.Components )
+			.SelectMany( c => c.Properties.Array<ObjectRef>( "OverrideMaterials" ) )
+			.Concat( shapes.Values.Where( s => s is not null ).SelectMany( s => s.Data.Materials ) )
+			.Select( Host.LoaderFor ).OfType<MaterialLoader>().Distinct().ToArray();
+		var textures = new System.Collections.Concurrent.ConcurrentDictionary<TextureLoader, bool>();
+		Sandbox.Utility.Parallel.ForEach( materials, material =>
+		{
+			try
+			{
+				foreach ( var texture in material.Textures() )
+					if ( Host.LoaderFor( texture ) is TextureLoader loader ) textures.TryAdd( loader, true );
+			}
+			catch ( Exception ) { } // the material says so itself when it's loaded
+		} );
+		prepared = [.. textures.Keys];
+		Sandbox.Utility.Parallel.ForEach( prepared, texture =>
+		{
+			try
+			{
+				texture.Prepare();
+			}
+			catch ( Exception ) { }
+		} );
+	}
+
+	TextureLoader[] prepared = [];
+
+	void Add( LevelData level, Transform origin )
+	{
+		var name = level.Package.Name;
 		foreach ( var actor in level.Actors )
 		{
 			// What players carry isn't part of the level.
@@ -83,8 +150,6 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 				}
 			}
 		}
-		foreach ( var (part, place) in level.Parts() )
-			if ( !Host.IsAlternative( part ) ) Visit( part, place.Within( origin ) );
 	}
 
 	void Add( LevelData level, LevelData.Component component, Transform origin )
@@ -99,7 +164,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 				break;
 			case "LandscapeComponent": AddLandscape( level, component, Place() ); break;
 			case "SkeletalMeshComponent": AddCharacter( component, Place() ); break;
-			case "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent": AddLight( component, Place() ); break;
+			case "PointLightComponent" or "SpotLightComponent" or "RectLightComponent" or "DirectionalLightComponent": AddLight( component, Place() ); break;
 			case "DecalComponent": AddDecal( component, Place() ); break;
 			case "AudioComponent": AddSound( component, Place() ); break;
 			case "SphereReflectionCaptureComponent" or "BoxReflectionCaptureComponent": AddProbe( component, Place() ); break;
@@ -153,7 +218,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 			geometry.Add( shape.Parts[i], place, MaterialOf( component, shape.Data, shape.Data.Lod.Sections[i].Material ), shadows );
 		if ( !IsSolid( component ) ) return;
 		var size = (shape.Bounds.Size * place.Scale).Abs();
-		if ( Math.Max( size.x, Math.Max( size.y, size.z ) ) > LargestSimple || shape.Collision.IsEmpty || shape.Data.Collision.Get( "CollisionTraceFlag", "" ).EndsWith( "UseComplexAsSimple" ) )
+		if ( Math.Max( size.x, Math.Max( size.y, size.z ) ) > LargestSimple && !Host.HasSolidRooms || shape.Collision.IsEmpty || shape.Data.Collision.Get( "CollisionTraceFlag", "" ).EndsWith( "UseComplexAsSimple" ) )
 			Geometry.AddTriangles( geometry.Body( Surface ), shape.Data.Lod, place );
 		else
 			Geometry.AddShapes( geometry.Body( Surface ), shape.Collision, place );
@@ -269,9 +334,10 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		if ( !component.Get( "bAffectsWorld", true ) ) return;
 		var tint = (Color)component.Get( "LightColor", (Color32)Color.White );
 		tint = new( SrgbToLinear( tint.r ), SrgbToLinear( tint.g ), SrgbToLinear( tint.b ) );
-		bool isSpot = component.Class == "SpotLightComponent", isSun = component.Class == "DirectionalLightComponent";
+		// Rectangles shine forwards too, and to the sides less and less.
+		bool isRectangle = component.Class == "RectLightComponent", isSpot = component.Class == "SpotLightComponent" || isRectangle, isSun = component.Class == "DirectionalLightComponent";
 		float intensity = component.Get( "Intensity", isSun ? 10f : 5000f );
-		float inner = component.Get( "InnerConeAngle", 0f ), outer = Math.Clamp( component.Get( "OuterConeAngle", 44f ), 1, 80 );
+		float inner = component.Get( "InnerConeAngle", 0f ), outer = isRectangle ? 80 : Math.Clamp( component.Get( "OuterConeAngle", 44f ), 1, 80 );
 		bool isPhysical = component.Get( "bUseInverseSquaredFalloff", true );
 		if ( !isSun )
 		{
@@ -279,6 +345,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 			intensity *= !isPhysical ? 1 : component.Get( "IntensityUnits", "Unitless" ).Split( "::" )[^1] switch
 			{
 				"Candelas" => 1,
+				"Lumens" when isRectangle => 1 / MathF.PI,
 				"Lumens" => isSpot ? 1 / (2 * MathF.PI * (1 - MathF.Cos( outer.DegreeToRadian() ))) : 1 / (4 * MathF.PI),
 				_ => 16 / 10000f
 			};

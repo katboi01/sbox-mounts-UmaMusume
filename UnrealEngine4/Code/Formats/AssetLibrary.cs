@@ -9,7 +9,7 @@ internal sealed class AssetLibrary
 	readonly ConcurrentDictionary<(UnrealPackage, int), PropertyBag> templates = new();
 
 	/// <param name="project">Folder of the game's own content, which it calls /Game.</param>
-	public AssetLibrary( PakFile pak, string project )
+	public AssetLibrary( PakFile pak, string project, EngineVersion version )
 	{
 		foreach ( var file in pak.Files )
 		{
@@ -20,7 +20,7 @@ internal sealed class AssetLibrary
 			var root = file[(file.LastIndexOf( '/', folder - 1 ) + 1)..folder];
 			if ( root == project ) root = "Game";
 			var name = $"/{root}/{file[(folder + content.Length)..file.LastIndexOf( '.' )]}";
-			packages[name] = new( () => new( pak, file, name ) );
+			packages[name] = new( () => new( pak, file, name, version ) );
 		}
 	}
 

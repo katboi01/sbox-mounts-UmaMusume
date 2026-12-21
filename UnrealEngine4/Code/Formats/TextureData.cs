@@ -3,6 +3,9 @@ namespace UnrealEngine4.Formats;
 /// <summary>An image with its smaller sizes, compressed for graphics cards.</summary>
 internal sealed class TextureData
 {
+	/// <summary>The number of slices has flags in its highest bits.</summary>
+	const uint SliceMask = 0x3FFFFFFF, HasOptionalData = 0x40000000;
+
 	public readonly record struct Mip( BulkData Data, int Width, int Height );
 
 	/// <summary>Name of the EPixelFormat, like PF_DXT5.</summary>
@@ -20,8 +23,9 @@ internal sealed class TextureData
 		if ( !reader.Bool() ) throw new InvalidDataException( "The texture isn't cooked." );
 		if ( reader.Name() == "None" ) throw new InvalidDataException( "The texture has no data." );
 		reader.Skip( 8 + 4 + 4 ); // end of this data, width and height
-		int slices = reader.Int32();
+		uint packed = reader.UInt32();
 		var format = reader.String();
+		if ( (packed & HasOptionalData) != 0 ) reader.Skip( 8 );
 		reader.Skip( 4 ); // first mip
 		var mips = reader.Array( () =>
 		{
@@ -36,7 +40,7 @@ internal sealed class TextureData
 		return new()
 		{
 			Format = format,
-			Slices = slices,
+			Slices = (int)(packed & SliceMask),
 			IsNormalMap = compression == "TC_Normalmap",
 			IsLinear = !properties.Get( "SRGB", true ) || compression is "TC_Normalmap" or "TC_Masks" or "TC_HDR",
 			Mips = [.. mips.Where( x => !x.Data.IsEmpty )]

@@ -21,7 +21,7 @@ internal sealed class MeshLod
 	public int[] Indices { get; private set; }
 
 	/// <summary>Bones of each vertex and how much they move it, or null. Every vertex has the same number of them.</summary>
-	public byte[] BoneIndices { get; private set; }
+	public ushort[] BoneIndices { get; private set; }
 	public byte[] BoneWeights { get; private set; }
 	public int BonesPerVertex { get; private set; }
 
@@ -109,12 +109,46 @@ internal sealed class MeshLod
 		if ( (global & 2) != 0 ) throw new InvalidDataException( "The mesh has no bone weights." );
 		var data = reader.BulkArray( out int size );
 		if ( size != BonesPerVertex * 2 ) throw new InvalidDataException( $"Bone weights take {size} bytes." );
-		BoneIndices = new byte[count * BonesPerVertex];
+		BoneIndices = new ushort[count * BonesPerVertex];
 		BoneWeights = new byte[count * BonesPerVertex];
 		for ( int i = 0; i < count; i++ )
 		{
-			data.Slice( i * size, BonesPerVertex ).CopyTo( BoneIndices.AsSpan( i * BonesPerVertex ) );
+			for ( int j = 0; j < BonesPerVertex; j++ ) BoneIndices[i * BonesPerVertex + j] = data[i * size + j];
 			data.Slice( i * size + BonesPerVertex, BonesPerVertex ).CopyTo( BoneWeights.AsSpan( i * BonesPerVertex ) );
+		}
+	}
+
+	/// <summary>Reads bone weights as they are since 4.25, where vertices can have different numbers of them.</summary>
+	public void ReadPackedWeights( ByteReader reader )
+	{
+		var (global, _) = reader.StripFlags();
+		bool isVariable = reader.Bool();
+		BonesPerVertex = reader.Int32();
+		reader.Skip( 4 ); // bones of all vertices
+		int count = reader.Int32();
+		int indexSize = reader.Bool() ? 2 : 1;
+		if ( (global & 2) != 0 ) throw new InvalidDataException( "The mesh has no bone weights." );
+		var data = reader.BulkArray( out _ );
+		reader.StripFlags();
+		reader.Skip( 4 ); // number of the places
+		var places = isVariable ? reader.BulkArray( out _ ) : default;
+
+		BoneIndices = new ushort[count * BonesPerVertex];
+		BoneWeights = new byte[count * BonesPerVertex];
+		for ( int i = 0; i < count; i++ )
+		{
+			int start = i * BonesPerVertex * (indexSize + 1), bones = BonesPerVertex;
+			if ( isVariable )
+			{
+				uint place = BinaryPrimitives.ReadUInt32LittleEndian( places[(i * 4)..] );
+				(start, bones) = ((int)(place >> 8), (int)(place & 0xFF));
+			}
+			for ( int j = 0; j < bones; j++ )
+			{
+				var index = data[(start + j * indexSize)..];
+				BoneIndices[i * BonesPerVertex + j] = indexSize == 2 ? BinaryPrimitives.ReadUInt16LittleEndian( index ) : index[0];
+				BoneWeights[i * BonesPerVertex + j] = data[start + bones * indexSize + j];
+			}
 		}
 	}
 }

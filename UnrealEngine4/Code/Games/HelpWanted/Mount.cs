@@ -1,3 +1,5 @@
+using UnrealEngine4.Formats;
+
 namespace UnrealEngine4.HelpWanted;
 
 public sealed class Mount : GameMount
@@ -8,6 +10,7 @@ public sealed class Mount : GameMount
 	protected override string Project => "freddys";
 	protected override string PakPath => "freddys/Content/Paks/freddys-WindowsNoEditor.pak";
 	protected override string Key => "710891DF17EAFFCA17CB0620F0F0DCA90A00C657F49BC131D4110B265EC2E41E";
+	internal override EngineVersion Version => EngineVersion.V4_23;
 
 	internal override string MapTitle( string name ) => name.Replace( '_', ' ' );
 

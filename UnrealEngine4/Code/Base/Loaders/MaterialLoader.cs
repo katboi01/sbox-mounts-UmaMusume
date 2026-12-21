@@ -42,6 +42,13 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 		return material;
 	}
 
+	/// <summary>The textures that the material uses.</summary>
+	internal IEnumerable<ObjectRef> Textures()
+	{
+		var look = new MaterialLook( Read(), Host.Library );
+		return [look.Color, look.Normal, look.Emission, look.Roughness.Texture, look.Metalness.Texture, look.Occlusion.Texture, look.Opacity.Texture];
+	}
+
 	internal MaterialData Read()
 	{
 		var source = Host.Library.Open( package );

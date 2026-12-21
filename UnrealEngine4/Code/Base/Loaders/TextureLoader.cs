@@ -4,9 +4,35 @@ namespace UnrealEngine4;
 
 internal sealed class TextureLoader( string package, int export ) : ResourceLoader<GameMount>
 {
-	protected override object Load()
+	(TextureData Data, byte[] Pixels)? ready;
+
+	/// <summary>Reads the pixels ahead of time, which can be done on any thread.</summary>
+	public void Prepare()
+	{
+		if ( ready is null ) ready = Read();
+	}
+
+	/// <summary>Forgets the pixels if they weren't used, as when the texture was loaded before.</summary>
+	public void Discard() => ready = null;
+
+	(TextureData, byte[]) Read()
 	{
 		var data = TextureData.Read( Host.Library.Open( package ), export );
+		// s&box wants the smallest mip first. The slices of a mip are next to each other in both.
+		var pixels = new byte[data.Mips.Sum( m => m.Data.Size )];
+		int position = 0;
+		foreach ( var mip in data.Mips.Reverse() )
+		{
+			mip.Data.Read( pixels.AsSpan( position, mip.Data.Size ) );
+			position += mip.Data.Size;
+		}
+		return (data, pixels);
+	}
+
+	protected override object Load()
+	{
+		var (data, pixels) = ready ?? Read();
+		ready = null;
 		var format = data.Format switch
 		{
 			"PF_DXT1" => ImageFormat.DXT1,
@@ -21,14 +47,6 @@ internal sealed class TextureLoader( string package, int export ) : ResourceLoad
 			"PF_FloatRGBA" => ImageFormat.RGBA16161616F,
 			_ => throw new NotSupportedException( $"Textures as {data.Format} aren't supported." )
 		};
-		// s&box wants the smallest mip first. The slices of a mip are next to each other in both.
-		var pixels = new byte[data.Mips.Sum( m => m.Data.Size )];
-		int position = 0;
-		foreach ( var mip in data.Mips.Reverse() )
-		{
-			mip.Data.Read( pixels.AsSpan( position, mip.Data.Size ) );
-			position += mip.Data.Size;
-		}
 		var (_, width, height) = data.Mips[0];
 		return data.Slices == 6
 			? Texture.CreateCube( width, height, format ).WithName( Path ).WithMips( data.Mips.Length ).WithStaticUsage().WithData( pixels ).Finish()

@@ -3,15 +3,16 @@ using UnrealEngine4.Formats;
 
 namespace UnrealEngine4;
 
-/// <summary>A game with cooked content for Unreal Engine 4 in an encrypted pak file.</summary>
+/// <summary>A game with cooked content for Unreal Engine 4 in a pak file.</summary>
 public abstract class GameMount : BaseGameMount
 {
 	/// <summary>Folder of the game's own content.</summary>
 	protected abstract string Project { get; }
 	protected abstract string PakPath { get; }
 
-	/// <summary>Key of the pak, in hexadecimal digits.</summary>
-	protected abstract string Key { get; }
+	/// <summary>Key of the pak in hexadecimal digits, or null if it isn't encrypted.</summary>
+	protected virtual string Key => null;
+	internal virtual EngineVersion Version => EngineVersion.V4_27;
 
 	BaseFileSystem files;
 	PakFile pak;
@@ -39,7 +40,7 @@ public abstract class GameMount : BaseGameMount
 	protected override Task Mount( MountContext context )
 	{
 		pak = new( files.OpenRead( PakPath ), Key );
-		Library = new( pak, Project );
+		Library = new( pak, Project, Version );
 		var found = new ConcurrentBag<(string Name, string Class, int Export)>();
 		Sandbox.Utility.Parallel.ForEach( Library.Names, name =>
 		{
@@ -82,7 +83,7 @@ public abstract class GameMount : BaseGameMount
 				_ => (ResourceType.Scene, new MapLoader( name, MapTitle( name[(name.LastIndexOf( '/' ) + 1)..] ) ))
 			};
 			// What comes with the engine is mostly for its editor. Some objects use it.
-			if ( name.StartsWith( "/Engine/" ) || levelParts.Contains( name ) ) loader.Flags = ResourceFlags.DeveloperOnly;
+			if ( name.StartsWith( "/Engine/" ) || (levelParts.Contains( name ) && !IsMaster( name )) ) loader.Flags = ResourceFlags.DeveloperOnly;
 			context.Add( kind, name.StartsWith( "/Game/" ) ? name["/Game/".Length..] : name[1..], loader );
 			resources[name] = loader;
 		}
@@ -115,11 +116,20 @@ public abstract class GameMount : BaseGameMount
 
 	internal virtual string MapTitle( string name ) => name;
 
+	/// <summary>
+	/// Whether a level lists everything that's loaded along with it. Elsewhere, neighboring levels are parts of each other, so following
+	/// the parts of parts would lead through the whole game.
+	/// </summary>
+	internal virtual bool IsMaster( string name ) => false;
+
 	/// <summary>Whether a level that's loaded as a part of another takes the place of something else, so it stays out.</summary>
 	internal virtual bool IsAlternative( string name ) => false;
 
 	/// <summary>Whether a blueprint only shows up at certain moments of the game, though nothing in its level says so.</summary>
 	internal virtual bool IsHidden( string blueprint ) => false;
+
+	/// <summary>Whether rooms have the shapes of their walls in collisions, unlike in games where players have no body.</summary>
+	internal virtual bool HasSolidRooms => false;
 
 	/// <summary>Light that's everywhere in levels. It stands for what surfaces reflect, which is baked into textures.</summary>
 	internal virtual float Ambience => 0.04f;
