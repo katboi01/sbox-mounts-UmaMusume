@@ -156,11 +156,16 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	{
 		int asset = physics.FindExport( "PhysicsAsset" );
 		if ( asset < 0 ) return;
-		var properties = physics.Properties( asset );
+		var reader = physics.Open( asset, out var properties );
 		var bodies = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		var parts = new List<(PhysicsBodyBuilder Body, BBox Bounds, float Mass, float Carried, float Reach)>();
 		var surface = Surface.FindByName( "metal" );
-		foreach ( var reference in properties.Array<ObjectRef>( "SkeletalBodySetups" ) )
+		var setups = properties.Array<ObjectRef>( "SkeletalBodySetups" ).ToArray();
+		var order = new int[setups.Length];
+		Array.Fill( order, -1 );
+		for ( int i = 0; i < setups.Length; i++ )
 		{
+			var reference = setups[i];
 			if ( reference.Export < 0 ) continue;
 			var setup = physics.Properties( reference.Export );
 			var bone = Array.Find( bones, b => b.Name.Equals( setup.Get<string>( "BoneName" ), StringComparison.OrdinalIgnoreCase ) );
@@ -170,9 +175,10 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			Matrix4x4.Invert( bone.Offset, out var scaled );
 			scaled.TryDecompose( out var size );
 			float mass = Math.Max( Volume( shapes ) * size.Scale.x * size.Scale.y * size.Scale.z * Density, LightestLimb );
-			var body = builder.AddBody( mass, surface, bone.Name ).SetBindPose( bone.Pose ).SetDamping( 0.1f, 1 );
+			var body = builder.AddBody( mass, surface, bone.Name ).SetBindPose( bone.Pose ).SetDamping( 0.5f, 5 );
 			Geometry.AddShapes( body, shapes, new( Vector3.Zero, Rotation.Identity, size.Scale ) );
-			bodies[bone.Name] = bodies.Count;
+			bodies[bone.Name] = order[i] = bodies.Count;
+			parts.Add( (body, Bounds( shapes, size.Scale ), mass, 0, 0) );
 		}
 
 		foreach ( var reference in properties.Array<ObjectRef>( "ConstraintSetup" ) )
@@ -182,6 +188,29 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			if ( !bodies.TryGetValue( constraint.Get( "ConstraintBone1", "" ), out int child )
 				|| !bodies.TryGetValue( constraint.Get( "ConstraintBone2", "" ), out int parent ) || child == parent ) continue;
 			AddJoint( builder, constraint, child, parent );
+			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
+			Reach( child, Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
+			Reach( parent, Space.Position( constraint.Get<Vector3>( "Pos2" ) ) );
+		}
+
+		// Curtains hang from a tiny body far away from them. Physics can't keep joints together that are outside of what they turn,
+		// so such bodies turn as slowly as if they went all the way to their joints. They also weigh as much as what they carry.
+		foreach ( var (body, bounds, mass, carried, reach) in parts )
+		{
+			body.SetMass( Math.Max( mass, carried ) );
+			float ratio = reach / Math.Max( bounds.Size.Length / 2, 0.01f );
+			if ( ratio > 1 ) body.SetInertiaScale( ratio * ratio );
+		}
+
+		void Reach( int body, Vector3 joint ) => parts[body] = parts[body] with { Reach = Math.Max( parts[body].Reach, joint.Distance( parts[body].Bounds.Center ) ) };
+
+		// Eyes and jaws are inside of heads, so many parts aren't meant to push each other away.
+		for ( int count = reader.Count( 12 ); count > 0; count-- )
+		{
+			int first = reader.Int32(), second = reader.Int32();
+			bool collides = reader.Bool();
+			if ( collides || first < 0 || second < 0 || first >= order.Length || second >= order.Length ) continue;
+			if ( order[first] >= 0 && order[second] >= 0 && first != second ) builder.AddCollisionExclusion( order[first], order[second] );
 		}
 	}
 
@@ -218,6 +247,16 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		var twist = Space.Direction( constraint.Get( primary, new Vector3( 1, 0, 0 ) ) ).Normal;
 		var side = Space.Direction( constraint.Get( secondary, new Vector3( 0, 1, 0 ) ) ).Normal;
 		return new( Space.Position( constraint.Get<Vector3>( position ) ), Rotation.LookAt( side, twist ) );
+	}
+
+	static BBox Bounds( CollisionShapes shapes, Vector3 scale )
+	{
+		IEnumerable<BBox> all = shapes.Hulls.Select( h => BBox.FromPoints( h.Points.Select( p => h.Transform.PointToWorld( p ) ) ) )
+			.Concat( shapes.Boxes.Select( b => new BBox( -b.Extents, b.Extents ).Transform( b.Transform ) ) )
+			.Concat( shapes.Spheres.Select( s => BBox.FromPositionAndSize( s.Center, s.Radius * 2 ) ) )
+			.Concat( shapes.Capsules.Select( c => BBox.FromPoints( [c.Start, c.End] ).Grow( c.Radius ) ) );
+		var bounds = all.Aggregate( ( a, b ) => a.AddBBox( b ) );
+		return new( bounds.Mins * scale, bounds.Maxs * scale );
 	}
 
 	static float Volume( CollisionShapes shapes )

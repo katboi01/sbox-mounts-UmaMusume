@@ -73,6 +73,8 @@ internal sealed class MaterialLook
 			Color = Unknown[0].Texture;
 			Unknown.RemoveAt( 0 );
 		}
+		// What's left from the parent of a material that doesn't glow: a white square, or the colors of another object.
+		if ( !Emission.IsNull && Emission != Color && (Has( Emission.Name, "basetexture" ) || RoleOf( Emission.Name ) == Role.Color) ) Emission = default;
 		// Unlit materials only have a color for what they emit.
 		if ( Color.IsNull && data.Shading == "MSM_Unlit" ) (Color, Emission) = (Emission, default);
 		ReadColors();

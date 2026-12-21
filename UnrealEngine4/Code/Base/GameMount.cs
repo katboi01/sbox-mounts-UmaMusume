@@ -118,8 +118,8 @@ public abstract class GameMount : BaseGameMount
 	/// <summary>Whether a level that's loaded as a part of another takes the place of something else, so it stays out.</summary>
 	internal virtual bool IsAlternative( string name ) => false;
 
-	/// <summary>How strong lights are compared to those of a camera that doesn't adapt.</summary>
-	internal virtual float Exposure => 1;
+	/// <summary>Whether a blueprint only shows up at certain moments of the game, though nothing in its level says so.</summary>
+	internal virtual bool IsHidden( string blueprint ) => false;
 
 	/// <summary>Light that's everywhere in levels. It stands for what surfaces reflect, which is baked into textures.</summary>
 	internal virtual float Ambience => 0.04f;

@@ -7,7 +7,13 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 	public override string Title => title;
 
 	/// <summary>A static mesh that's ready to be placed.</summary>
-	sealed record Shape( StaticMeshData Data, StaticGeometry.Part[] Parts, CollisionShapes Collision );
+	sealed record Shape( StaticMeshData Data, StaticGeometry.Part[] Parts, BBox Bounds, CollisionShapes Collision );
+
+	/// <summary>
+	/// In units. Rooms are often a single box in collisions, as players with a headset have no body. Everything that's larger than this
+	/// collides with its triangles instead.
+	/// </summary>
+	const float LargestSimple = 48;
 
 	readonly Dictionary<ObjectRef, Shape> shapes = [];
 	readonly Dictionary<ObjectRef, DecalDefinition> decals = [];
@@ -33,7 +39,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 				collider.Physics = physics;
 				collider.Static = true;
 			}
-			if ( start is { } place ) AddSpawn( world.Scene, place );
+			if ( start is { } place ) AddSpawn( place );
 			new GameObject( true, "Ambient light" ).AddComponent<AmbientLight>().Color = Color.White * Host.Ambience;
 		}
 		finally
@@ -63,7 +69,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 				FindStart( level, actor, origin );
 				continue;
 			}
-			if ( actor.Properties.Get( "bHidden", false ) ) continue;
+			if ( actor.Properties.Get( "bHidden", false ) || Host.IsHidden( actor.Class ) ) continue;
 			foreach ( var component in actor.Components )
 			{
 				if ( !component.Get( "bVisible", true ) || component.Get( "bHiddenInGame", false ) ) continue;
@@ -107,7 +113,8 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		var data = StaticMeshData.Read( source, export );
 		if ( data.Lod is not { } lod ) return shapes[asset] = null;
 		var parts = lod.Sections.Select( s => Part( Geometry.Vertices( lod, s ), Geometry.Indices( lod, s ) ) ).ToArray();
-		return shapes[asset] = new( data, parts, CollisionShapes.Read( data.Collision ) );
+		var bounds = parts.Where( p => p.Indices.Length > 0 ).Select( p => p.Bounds ).DefaultIfEmpty().Aggregate( ( a, b ) => a.AddBBox( b ) );
+		return shapes[asset] = new( data, parts, bounds, CollisionShapes.Read( data.Collision ) );
 	}
 
 	static StaticGeometry.Part Part( Vertex[] vertices, int[] indices ) => new( vertices, indices, Geometry.Bounds( vertices, indices ) );
@@ -145,7 +152,8 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		for ( int i = 0; i < shape.Parts.Length; i++ )
 			geometry.Add( shape.Parts[i], place, MaterialOf( component, shape.Data, shape.Data.Lod.Sections[i].Material ), shadows );
 		if ( !IsSolid( component ) ) return;
-		if ( shape.Collision.IsEmpty || shape.Data.Collision.Get( "CollisionTraceFlag", "" ).EndsWith( "UseComplexAsSimple" ) )
+		var size = (shape.Bounds.Size * place.Scale).Abs();
+		if ( Math.Max( size.x, Math.Max( size.y, size.z ) ) > LargestSimple || shape.Collision.IsEmpty || shape.Data.Collision.Get( "CollisionTraceFlag", "" ).EndsWith( "UseComplexAsSimple" ) )
 			Geometry.AddTriangles( geometry.Body( Surface ), shape.Data.Lod, place );
 		else
 			Geometry.AddShapes( geometry.Body( Surface ), shape.Collision, place );
@@ -158,11 +166,10 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 	{
 		if ( ShapeOf( component.Properties.Reference( "StaticMesh" ) ) is not { } shape ) return;
 		var curve = SplineCurve.Read( component.Properties );
-		var bounds = shape.Parts.Select( p => p.Bounds ).Aggregate( ( a, b ) => a.AddBBox( b ) );
 		for ( int i = 0; i < shape.Parts.Length; i++ )
 		{
 			var part = shape.Parts[i];
-			var vertices = Array.ConvertAll( part.Vertices, v => curve.Bend( v, bounds ) );
+			var vertices = Array.ConvertAll( part.Vertices, v => curve.Bend( v, shape.Bounds ) );
 			geometry.Add( Part( vertices, part.Indices ), place, MaterialOf( component, shape.Data, shape.Data.Lod.Sections[i].Material ), component.Get( "CastShadow", true ) );
 			if ( IsSolid( component ) && part.Indices.Length > 0 )
 				geometry.Body( Surface ).AddMesh( Array.ConvertAll( vertices, v => place.PointToWorld( v.Position ) ), Array.ConvertAll( part.Indices, x => (uint)x ), default );
@@ -279,7 +286,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		if ( intensity <= 0 ) return;
 
 		// Surfaces reflect all light here, and only its share in one direction in Unreal.
-		var color = tint * (intensity / MathF.PI * Host.Exposure);
+		var color = tint * (intensity / MathF.PI);
 		float radius = component.Get( "AttenuationRadius", 1000f ) * Space.Scale;
 		var go = new GameObject( true, component.Owner.Name ) { WorldTransform = new( place.Position, place.Rotation ) };
 		Light light;
@@ -368,20 +375,43 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 
 	static readonly BBox player = new( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 72 ) );
 
-	/// <summary>Players have no body in some games, and can start in furniture. This looks for the nearest place where one fits.</summary>
-	static void AddSpawn( Scene scene, Transform start )
+	void AddSpawn( Transform start )
 	{
-		var spawn = new GameObject( true, "Spawn" ) { WorldTransform = new( start.Position, Rotation.FromYaw( start.Rotation.Yaw() ) ) };
+		var spawn = new GameObject( true, "Spawn" ) { WorldTransform = new( FindRoom( start.Position ), Rotation.FromYaw( start.Rotation.Yaw() ) ) };
 		spawn.AddComponent<SpawnPoint>();
-		for ( int distance = 0; distance <= 96; distance += 16 )
-			for ( int angle = 0; angle < (distance == 0 ? 1 : 360); angle += 45 )
-				for ( int height = 2; height <= 80; height += 13 )
-				{
-					var from = start.Position + Rotation.FromYaw( angle ) * Vector3.Forward * distance + Vector3.Up * height;
-					var trace = scene.Trace.Box( player, from, from + Vector3.Down * 120 ).Run();
-					if ( trace.StartedSolid || !trace.Hit ) continue;
-					spawn.WorldPosition = trace.EndPosition;
-					return;
-				}
+	}
+
+	/// <summary>Players with a headset have no body, so they can start in furniture. This looks for the nearest place where one fits.</summary>
+	Vector3 FindRoom( Vector3 start )
+	{
+		if ( physics is null ) return start;
+		// Nothing can be found in the scene's own world until the scene is complete.
+		var world = new PhysicsWorld();
+		var body = new PhysicsBody( world ) { BodyType = PhysicsBodyType.Static };
+		foreach ( var part in physics.Parts )
+		{
+			foreach ( var hull in part.Hulls ) body.AddShape( hull, Transform.Zero );
+			foreach ( var mesh in part.Meshes ) body.AddShape( mesh, Transform.Zero, false );
+		}
+		Vector3? furniture = null;
+		try
+		{
+			for ( int distance = 0; distance <= 96; distance += 16 )
+				for ( int angle = 0; angle < (distance == 0 ? 1 : 360); angle += 45 )
+					for ( int height = 2; height <= 80; height += 13 )
+					{
+						var from = start + Rotation.FromYaw( angle ) * Vector3.Forward * distance + Vector3.Up * height;
+						var trace = world.Trace.Box( player, from, from + Vector3.Down * 120 ).Run();
+						if ( trace.StartedSolid || !trace.Hit ) continue;
+						if ( Math.Abs( trace.EndPosition.z - start.z ) < 12 ) return trace.EndPosition;
+						furniture ??= trace.EndPosition;
+						break;
+					}
+			return furniture ?? start;
+		}
+		finally
+		{
+			world.Delete();
+		}
 	}
 }
