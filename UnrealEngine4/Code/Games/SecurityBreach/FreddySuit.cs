@@ -23,7 +23,7 @@ public sealed class FreddySuit : Component, ICameraModifier, Component.IDamageab
 	const float SmashInterval = 0.6f, SmashDamage = 60, SmashReach = 85;
 
 	/// <summary>Where the arms are from the camera.</summary>
-	static readonly Vector3 armsOffset = Formats.Space.Position( new( -7.79f, 0, -197.5f ) );
+	static readonly Vector3 armsOffset = SkeletalModelLoader.Front * Formats.Space.Position( new( -7.79f, 0, -197.5f ) );
 
 	/// <summary>What the game adds to the camera while getting in and out.</summary>
 	static readonly Transform hatchCamera = new( Formats.Space.Position( new( 0, 0, -3 ) ), Formats.Space.Rotate( new( 0, 0, -0.70711f, 0.70711f ) ) );
@@ -313,7 +313,7 @@ public sealed class FreddySuit : Component, ICameraModifier, Component.IDamageab
 	{
 		if ( IsProxy || camera != Scene.Camera || State is not (States.Entering or States.Exiting) ) return;
 		if ( Freddy?.Renderer is not { } renderer || !Jumpscare.FindCamera( renderer, out var bone ) ) return;
-		var socket = new Transform( bone.Position, bone.Rotation * Jumpscare.Turn( Animatronic.Find( "freddy" ).Camera ) );
+		var socket = new Transform( bone.Position, bone.Rotation * Jumpscare.Turn( Animatronic.Camera ) );
 		var target = socket.ToWorld( hatchCamera );
 		float blend = Math.Clamp( sinceState / BlendTime, 0, 1 );
 		blend = blend * blend * (3 - 2 * blend);
@@ -326,11 +326,8 @@ public sealed class FreddySuit : Component, ICameraModifier, Component.IDamageab
 	void ICameraModifier.PostCameraSetup( CameraComponent camera, in CameraView view )
 	{
 		if ( IsProxy || camera != Scene.Camera || !arms.IsValid() ) return;
-		arms.WorldTransform = new( view.Position + view.Rotation * (Facing * armsOffset), view.Rotation * Facing );
+		arms.WorldTransform = new( view.Position + view.Rotation * armsOffset, view.Rotation );
 	}
-
-	/// <summary>From the way that models face to the way that cameras do.</summary>
-	static Rotation Facing => Rotation.LookAt( SkeletalModelLoader.Forward ).Inverse;
 
 	void UpdateArms( PlayerController player )
 	{

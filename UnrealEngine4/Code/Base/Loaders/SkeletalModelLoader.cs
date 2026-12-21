@@ -13,8 +13,11 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	/// <summary>Ball joints can't bend further.</summary>
 	const float WidestSwing = 89;
 
-	/// <summary>The way that characters face, which is along Y in Unreal.</summary>
-	public static readonly Vector3 Forward = new( 0, -1, 0 );
+	/// <summary>Characters face along Y in Unreal, and along X here.</summary>
+	public static readonly Rotation Front = Rotation.FromYaw( 90 );
+
+	/// <summary>How the model is turned from the way that it is in the game. It's known once the model is loaded.</summary>
+	public Rotation Turn { get; private set; } = Rotation.Identity;
 
 	sealed class Bone
 	{
@@ -24,6 +27,9 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		public string Source;
 		public int Parent;
 		public Transform Local;
+
+		/// <summary>The same, but as it is in the game even if the model is turned.</summary>
+		public Transform Shape;
 
 		/// <summary>The bone's place in the model, without its scale.</summary>
 		public Transform Pose;
@@ -38,6 +44,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	protected override object Load()
 	{
 		var data = SkeletalMeshData.Read( Host.Library.Open( package ), export );
+		Turn = SkeletonData.Facing( data.Bones ) is { y: < 0 } ? Front : Rotation.Identity;
 		var bones = ReadBones( data );
 		var names = Host.BoneNames( [.. bones.Select( b => b.Source )] );
 		for ( int i = 0; i < bones.Length; i++ ) bones[i].Name = names[i];
@@ -51,14 +58,15 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		if ( Host.Library.TryFind( data.Skeleton, out var skeletonPackage, out int skeleton ) )
 		{
 			var tree = SkeletonData.Read( skeletonPackage, skeleton );
+			var sources = SkeletonData.ReadSources( skeletonPackage, skeleton );
 			var modes = skeletonPackage.Properties( skeleton ).Array<PropertyBag>( "BoneTree" )
-				.Select( b => b.Get( "TranslationRetargetingMode", "EBoneTranslationRetargetingMode::Animation" ).EndsWith( "::Skeleton" ) ).ToArray();
-			foreach ( var name in Host.AnimationsFor( data.Skeleton ).Where( name => Host.IsAnimationOf( package, name ) ) ) AddAnimation( builder, bones, tree, modes, name );
+				.Select( b => b.Get( "TranslationRetargetingMode", "Animation" ).Split( "::" )[^1] ).ToArray();
+			foreach ( var name in Host.AnimationsFor( data.Skeleton ).Where( name => Host.IsAnimationOf( package, name ) ) ) AddAnimation( builder, bones, tree, sources, modes, name );
 		}
 		return builder.Create();
 	}
 
-	static Bone[] ReadBones( SkeletalMeshData data )
+	Bone[] ReadBones( SkeletalMeshData data )
 	{
 		var bones = new Bone[data.Bones.Length];
 		var world = new Matrix4x4[bones.Length];
@@ -66,14 +74,19 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		{
 			var (name, parent, local) = data.Bones[i];
 			local = Space.Place( local );
+			var shape = local;
+			if ( parent < 0 ) local = Turned( local );
 			world[i] = parent < 0 ? local.ToMatrix() : local.ToMatrix() * world[parent];
 			world[i].TryDecompose( out var pose );
 			pose.Scale = 1;
 			Matrix4x4.Invert( world[i], out var inverse );
-			bones[i] = new() { Source = name, Parent = parent, Local = local, Pose = pose, Offset = pose.ToMatrix() * inverse };
+			bones[i] = new() { Source = name, Parent = parent, Local = local, Shape = shape, Pose = pose, Offset = pose.ToMatrix() * inverse };
 		}
 		return bones;
 	}
+
+	/// <summary>Turns something that's in the space of the model.</summary>
+	Transform Turned( Transform t ) => new( Turn * t.Position, Turn * t.Rotation, t.Scale );
 
 	/// <summary>The point between the eyes, where cameras and others look at.</summary>
 	static void AddEyes( ModelBuilder builder, Bone[] bones )
@@ -82,7 +95,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		if ( head is null ) return;
 		var eyes = bones.Where( b => b.Name is "eye_L" or "eye_R" ).Select( b => b.Pose.Position ).ToArray();
 		var place = eyes.Length == 2 ? (eyes[0] + eyes[1]) / 2 : head.Pose.Position;
-		builder.AddAttachment( "eyes", head.Pose.PointToLocal( place ), head.Pose.Rotation.Inverse * Rotation.LookAt( Forward ), "head" );
+		builder.AddAttachment( "eyes", head.Pose.PointToLocal( place ), head.Pose.Rotation.Inverse * Rotation.Identity, "head" );
 		builder.WithEyePosition( place );
 	}
 
@@ -130,27 +143,27 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			byte y = (byte)(skin[1].Weight * 255 / total), z = (byte)(skin[2].Weight * 255 / total), w = (byte)(skin[3].Weight * 255 / total);
 			vertices[i] = new()
 			{
-				Position = source[i].Position,
-				Normal = source[i].Normal,
-				Tangent = source[i].Tangent,
+				Position = Turn * source[i].Position,
+				Normal = Turn * source[i].Normal,
+				Tangent = new( Turn * (Vector3)source[i].Tangent, source[i].Tangent.w ),
 				TexCoord = source[i].TexCoord,
 				BlendIndices = new( skin[0].Bone, skin[1].Bone, skin[2].Bone, skin[3].Bone ),
 				BlendWeights = new( (byte)(255 - y - z - w), y, z, w )
 			};
 		}
-		var mesh = new Mesh( Host.LoadMaterial( data.Materials.ElementAtOrDefault( section.Material ) ) ) { Bounds = bounds };
+		var mesh = new Mesh( Host.LoadMaterial( data.Materials.ElementAtOrDefault( section.Material ) ) ) { Bounds = bounds.Rotate( Turn ) };
 		mesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
 		mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
 		builder.AddMesh( mesh );
 	}
 
-	void AddAnimation( ModelBuilder builder, Bone[] bones, SkeletonBone[] tree, bool[] keepsPosition, string name )
+	void AddAnimation( ModelBuilder builder, Bone[] bones, SkeletonBone[] tree, Dictionary<string, Transform[]> sources, string[] modes, string name )
 	{
 		AnimationData data;
 		try
 		{
-			var source = Host.Library.Open( name );
-			data = AnimationData.Read( source, source.FindExport( "AnimSequence" ) );
+			var file = Host.Library.Open( name );
+			data = AnimationData.Read( file, file.FindExport( "AnimSequence" ) );
 		}
 		catch ( Exception e )
 		{
@@ -160,12 +173,15 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		// These only change another animation.
 		if ( data.IsAdditive || data.Frames == 0 ) return;
 
-		var tracks = new (AnimationData.Track Track, bool KeepsPosition)[bones.Length];
+		var tracks = new (AnimationData.Track Track, Transform Source, string Mode)[bones.Length];
+		var source = data.Source is { } author ? sources.GetValueOrDefault( author ) : null;
 		foreach ( var track in data.Tracks )
 		{
 			if ( track.Bone >= tree.Length ) continue; // the engine works these out while playing
 			int bone = Array.FindIndex( bones, b => b.Source.Equals( tree[track.Bone].Name, StringComparison.OrdinalIgnoreCase ) );
-			if ( bone >= 0 ) tracks[bone] = (track, track.Bone < keepsPosition.Length && keepsPosition[track.Bone]);
+			if ( bone < 0 ) continue;
+			var pose = source is not null && track.Bone < source.Length ? source[track.Bone] : tree[track.Bone].Local;
+			tracks[bone] = (track, Space.Place( pose ), modes.ElementAtOrDefault( track.Bone ));
 		}
 
 		float rate = data.Frames > 1 && data.Length > 0 ? (data.Frames - 1) / data.Length : 30;
@@ -181,7 +197,8 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 				if ( tracks[i].Track is { } track )
 				{
 					local = Space.Place( track.At( f, data.Frames, tree[track.Bone].Local ) );
-					if ( tracks[i].KeepsPosition ) local.Position = bones[i].Local.Position;
+					local = Retarget( local, tracks[i].Source, bones[i].Shape, tracks[i].Mode );
+					if ( bones[i].Parent < 0 ) local = Turned( local );
 				}
 				int parent = bones[i].Parent;
 				world[i] = parent < 0 ? local.ToMatrix() : local.ToMatrix() * world[parent];
@@ -192,6 +209,30 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			}
 			animation.AddFrame( frame );
 		}
+	}
+
+	/// <summary>
+	/// Fits the pose of a bone to a character of another build than the one that the animation was made with, like Unreal does.
+	/// </summary>
+	static Transform Retarget( Transform pose, Transform source, Transform target, string mode )
+	{
+		float length = source.Position.Length;
+		switch ( mode )
+		{
+			case "Skeleton":
+				return pose.WithPosition( target.Position );
+			case "AnimationScaled":
+				return length > 0.001f ? pose.WithPosition( pose.Position * (target.Position.Length / length) ) : pose;
+			case "AnimationRelative":
+				var scale = new Vector3( Ratio( target.Scale.x, source.Scale.x ), Ratio( target.Scale.y, source.Scale.y ), Ratio( target.Scale.z, source.Scale.z ) );
+				return new( pose.Position + target.Position - source.Position, pose.Rotation * (source.Rotation.Inverse * target.Rotation), pose.Scale * scale );
+			case "OrientAndScale" when length > 0.001f && target.Position.Length > 0.001f && !source.Position.AlmostEqual( target.Position, 0.001f ):
+				return pose.WithPosition( Rotation.FromToRotation( source.Position.Normal, target.Position.Normal ) * pose.Position * (target.Position.Length / length) );
+			default:
+				return pose;
+		}
+
+		static float Ratio( float a, float b ) => Math.Abs( b ) > 1e-6f ? a / b : 1;
 	}
 
 	static void AddRagdoll( ModelBuilder builder, Bone[] bones, UnrealPackage physics )
@@ -227,6 +268,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			parts.Add( (body, Bounds( shapes, size.Scale ), mass, 0, 0) );
 		}
 
+		var attached = new HashSet<int>();
 		foreach ( var reference in properties.Array<ObjectRef>( "ConstraintSetup" ) )
 		{
 			if ( reference.Export < 0 ) continue;
@@ -234,9 +276,25 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			if ( !bodies.TryGetValue( constraint.Get( "ConstraintBone1", "" ), out int child )
 				|| !bodies.TryGetValue( constraint.Get( "ConstraintBone2", "" ), out int parent ) || child == parent ) continue;
 			AddJoint( builder, constraint, child, parent );
+			attached.Add( child );
 			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
 			Reach( child, Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
 			Reach( parent, Space.Position( constraint.Get<Vector3>( "Pos2" ) ) );
+		}
+
+		// The game never lets go of some characters, and has left out what holds their feet. Those would stay behind.
+		foreach ( var bone in bones )
+		{
+			if ( !bodies.TryGetValue( bone.Source, out int child ) || attached.Contains( child ) ) continue;
+			int above = bone.Parent;
+			while ( above >= 0 && !bodies.ContainsKey( bones[above].Source ) ) above = bones[above].Parent;
+			if ( above < 0 ) continue;
+			int parent = bodies[bones[above].Source];
+			var place = bones[above].Pose.ToLocal( bone.Pose );
+			builder.AddFixedJoint( child, parent, Transform.Zero, place );
+			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
+			Reach( child, Vector3.Zero );
+			Reach( parent, place.Position );
 		}
 
 		// Curtains hang from a tiny body far away from them. Physics can't keep joints together that are outside of what they turn,

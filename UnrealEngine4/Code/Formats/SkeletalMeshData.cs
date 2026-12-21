@@ -15,8 +15,57 @@ internal static class SkeletonData
 		return bones;
 	}
 
+	/// <summary>
+	/// The direction that a skeleton faces, in our space, or null if nothing tells. What's on the left and right side has names that
+	/// only differ by that, and the front is between the two.
+	/// </summary>
+	public static Vector3? Facing( SkeletonBone[] bones )
+	{
+		var places = new Transform[bones.Length];
+		var byName = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		for ( int i = 0; i < bones.Length; i++ )
+		{
+			places[i] = bones[i].Parent < 0 ? bones[i].Local : bones[i].Local.Within( places[bones[i].Parent] );
+			byName.TryAdd( bones[i].Name, i );
+		}
+		var left = Vector3.Zero;
+		foreach ( var (name, bone) in byName )
+			if ( OtherSide( name ) is { } other && byName.TryGetValue( other, out int right ) )
+				left += Space.Direction( places[bone].Position - places[right].Position );
+		float across = Math.Max( Math.Abs( left.x ), Math.Abs( left.y ) );
+		if ( across < 1 || across < Math.Abs( left.z ) ) return null;
+		// Models are always built along an axis.
+		return Math.Abs( left.x ) > Math.Abs( left.y ) ? new( 0, -MathF.Sign( left.x ), 0 ) : new( MathF.Sign( left.y ), 0, 0 );
+	}
+
+	/// <summary>What the bone on the right is called, given one on the left.</summary>
+	static string OtherSide( string name )
+	{
+		if ( name.StartsWith( "L_", StringComparison.OrdinalIgnoreCase ) ) return "R_" + name[2..];
+		if ( name.EndsWith( "_L", StringComparison.OrdinalIgnoreCase ) ) return name[..^2] + "_R";
+		int at = name.IndexOf( "_L_", StringComparison.OrdinalIgnoreCase );
+		if ( at >= 0 ) return name[..at] + "_R_" + name[(at + 3)..];
+		at = name.IndexOf( "left", StringComparison.OrdinalIgnoreCase );
+		return at >= 0 ? name[..at] + "right" + name[(at + 4)..] : null;
+	}
+
 	/// <summary>Reads the bones of a skeleton that's an asset by itself, which animations count bones by.</summary>
 	public static SkeletonBone[] Read( UnrealPackage package, int export ) => ReadBones( package.Open( export, out _ ) );
+
+	/// <summary>Reads the poses of the characters that animations of a skeleton were made with, by the names that animations have for them.</summary>
+	public static Dictionary<string, Transform[]> ReadSources( UnrealPackage package, int export )
+	{
+		var reader = package.Open( export, out _ );
+		ReadBones( reader );
+		var sources = new Dictionary<string, Transform[]>( StringComparer.OrdinalIgnoreCase );
+		for ( int count = reader.Count( 20 ); count > 0; count-- )
+		{
+			var name = reader.Name();
+			reader.Name(); // the same again
+			sources[name] = reader.Array( reader.Transform, 40 );
+		}
+		return sources;
+	}
 }
 
 internal sealed class SkeletalMeshData

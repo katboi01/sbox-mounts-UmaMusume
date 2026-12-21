@@ -45,6 +45,9 @@ internal sealed class AnimationData
 	public int Frames { get; private init; }
 	public float Length { get; private init; }
 	public bool IsAdditive { get; private init; }
+
+	/// <summary>The character that this was made with, or null if it was the skeleton itself.</summary>
+	public string Source { get; private init; }
 	public Track[] Tracks { get; private init; }
 
 	public static AnimationData Read( UnrealPackage package, int export )
@@ -109,6 +112,7 @@ internal sealed class AnimationData
 			Frames = frames,
 			Length = properties.Get<float>( "SequenceLength" ),
 			IsAdditive = properties.Get( "AdditiveAnimType", "AAT_None" ) != "AAT_None",
+			Source = properties.Get<string>( "RetargetSource" ),
 			Tracks = tracks
 		};
 

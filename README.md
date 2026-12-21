@@ -8,7 +8,7 @@ See the full [Mount API docs](https://sbox.game/dev/doc/game-mounts/) to learn m
 
 ## Supported games
 
-**We support 58 of the 152,290 games released on Steam. Only 152,232 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
+**We support 60 of the 152,290 games released on Steam. Only 152,230 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
 
 ✅ supported · ⚠️ partial · ❌ not supported · ➖ not applicable · ❔ unverified
 
@@ -130,7 +130,9 @@ Games are ordered within each engine by the share of applicable features support
 
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [Five Nights at Freddy's: Security Breach](https://store.steampowered.com/app/747660) | `fnafsb` | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚠️ |
 | [Five Nights at Freddy's: Help Wanted](https://store.steampowered.com/app/732690) | `fnafvr` | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ⚠️ |
+| [Five Nights at Freddy's: Help Wanted 2](https://store.steampowered.com/app/2287520) | `fnafvr2` | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ⚠️ |
 
 ## Development
 You will need a copy of s&box to develop mounts. You can get it on [Steam](https://store.steampowered.com/app/590830/sbox/) and switch to the [staging branch](https://sbox.game/dev/doc/getting-started/staging-branch), or  [build it from source](https://github.com/Facepunch/sbox-public).

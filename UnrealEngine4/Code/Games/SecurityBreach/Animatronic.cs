@@ -18,7 +18,7 @@ internal sealed record Animatronic( string Name, string Title, string Model, str
 	public bool IsSuit { get; init; }
 
 	/// <summary>How the camera sits on the bone that moves it.</summary>
-	public Rotation Camera { get; init; } = new( 0.70711f, 0, 0, 0.70711f );
+	public static readonly Rotation Camera = new( 0.70711f, 0, 0, 0.70711f );
 
 	public static readonly Animatronic[] All =
 	[
@@ -51,7 +51,7 @@ internal sealed record Animatronic( string Name, string Title, string Model, str
 			{ Footsteps = "Endo", Health = 500, Damage = 45 },
 		// He rolls, so he looks the same while he moves.
 		new( "staffbot", "S.T.A.F.F. Bot", "Staffbot/RIG_Staffbot", "StaffBot_Idle_keepAlive", null, 80, null, 200, "StaffBot_NM_Jumpscare" )
-			{ Stun = "Staffbot_Stun_Idle", JumpscareSound = "Play_sfx_staffbot_grab_jumpscare", Health = 150, Damage = 20, Camera = new( 0.5f, 0.5f, -0.5f, 0.5f ) },
+			{ Stun = "Staffbot_Stun_Idle", JumpscareSound = "Play_sfx_staffbot_grab_jumpscare", Health = 150, Damage = 20 },
 		new( "dj_music_man", "DJ Music Man", "DJ_MusicMan/RIG_DJ_Music_Man", "DJMM_Idle_Hallway", "DJMM_Walk", 200, "DJMM_Walk", 200, "DJMM_Jumpscare" )
 			{ Footsteps = "DJMusicMan", JumpscareSound = "Play_sfx_jumpscare_DJMM", Health = 3000, Damage = 80, Radius = 60, Reach = 170 },
 		new( "lil_music_man", "Lil' Music Man", "Lil_DJ_Music_Man/RIG_Little_DJ_Music_Man", "LMM_Walk", "LMM_Walk", 60, "LMM_Walk", 60, "LMM_Jumpscare" )

@@ -29,7 +29,7 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 			agent.UpdatePosition = true;
 			agent.UpdateRotation = false;
 
-			var body = new GameObject( root, true, "model" ) { LocalRotation = Rotation.LookAt( SkeletalModelLoader.Forward ).Inverse };
+			var body = new GameObject( root, true, "model" );
 			var renderer = body.AddComponent<SkinnedModelRenderer>();
 			renderer.Model = model;
 			renderer.UseAnimGraph = false;

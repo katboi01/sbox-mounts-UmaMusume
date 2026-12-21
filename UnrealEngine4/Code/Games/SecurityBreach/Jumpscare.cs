@@ -32,7 +32,7 @@ public sealed class Jumpscare : Component
 		using var scope = scene.Push();
 		var root = new GameObject( true, "Jumpscare" ) { NetworkMode = NetworkMode.Never, WorldTransform = place };
 		root.Flags |= GameObjectFlags.NotSaved;
-		var body = new GameObject( root, true, "model" ) { LocalRotation = Rotation.LookAt( SkeletalModelLoader.Forward ).Inverse };
+		var body = new GameObject( root, true, "model" );
 		var scare = root.AddComponent<Jumpscare>();
 		scare.animatronic = animatronic;
 		scare.killer = killer;
@@ -96,14 +96,15 @@ public sealed class Jumpscare : Component
 	{
 		if ( !renderer.IsValid() || !camera.IsValid() ) return;
 		Transform view;
-		if ( animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) ) view = bone.WithRotation( bone.Rotation * Turn( animatronic.Camera ) );
+		if ( animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) ) view = bone.WithRotation( bone.Rotation * Turn( Animatronic.Camera ) );
 		else
 		{
 			// Without a clip for this, he runs into the camera.
 			float distance = MathX.Lerp( 110, 26, Math.Clamp( start / LungeTime, 0, 1 ) );
 			var body = renderer.WorldTransform;
-			var face = body.PointToWorld( eyes );
-			var forward = body.Rotation * SkeletalModelLoader.Forward;
+			// He's bent forward as he runs, so it's where his head is now that counts.
+			var face = renderer.TryGetBoneTransform( "head", out var head ) ? head.Position : body.PointToWorld( eyes );
+			var forward = body.Rotation.Forward;
 			view = new( face + forward * distance, Rotation.LookAt( -forward ) );
 		}
 		// The game shakes the camera all along.

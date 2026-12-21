@@ -290,6 +290,9 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		var asset = component.Properties.Reference( "SkeletalMesh" );
 		if ( Host.PathOf( asset ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
 		var go = new GameObject( false, component.Owner.Name ) { WorldTransform = place };
+		// Models face another way than in the game, and their scale has to turn along.
+		if ( Host.LoaderFor( asset ) is SkeletalModelLoader { Turn: var turn } && turn != Rotation.Identity )
+			go.WorldTransform = new( place.Position, place.Rotation * turn.Inverse, new Vector3( place.Scale.y, place.Scale.x, place.Scale.z ) );
 		var renderer = go.AddComponent<SkinnedModelRenderer>();
 		renderer.Model = model;
 		renderer.UseAnimGraph = false;
