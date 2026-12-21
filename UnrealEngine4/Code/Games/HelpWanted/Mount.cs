@@ -1,0 +1,17 @@
+namespace UnrealEngine4.HelpWanted;
+
+public sealed class Mount : GameMount
+{
+	public override string Ident => "fnafvr";
+	public override string Title => "Five Nights at Freddy's: Help Wanted";
+	public override long? SteamAppId => 732690;
+	protected override string Project => "freddys";
+	protected override string PakPath => "freddys/Content/Paks/freddys-WindowsNoEditor.pak";
+	protected override string Key => "710891DF17EAFFCA17CB0620F0F0DCA90A00C657F49BC131D4110B265EC2E41E";
+
+	internal override string MapTitle( string name ) => name.Replace( '_', ' ' );
+
+	/// <summary>Levels that exist more than once for headsets and screens, and for hard mode.</summary>
+	internal override bool IsAlternative( string name ) => name[(name.LastIndexOf( '/' ) + 1)..] is "FuntimeFoxyVR" or "Level_Title" or "NightmareLighting"
+		or "Repair_Foxy_NightmareLights" or "Finale_Office03_Party" or "PrizeCounterLighting";
+}

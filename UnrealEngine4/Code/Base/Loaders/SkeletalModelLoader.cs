@@ -1,0 +1,234 @@
+using System.Numerics;
+using UnrealEngine4.Formats;
+
+namespace UnrealEngine4;
+
+/// <summary>A character with the animations and the ragdoll of its skeleton.</summary>
+internal sealed class SkeletalModelLoader( string package, int export ) : ResourceLoader<GameMount>
+{
+	/// <summary>In kilograms per cubic unit, which is that of water.</summary>
+	const float Density = 0.0164f;
+	const float LightestLimb = 0.5f;
+
+	/// <summary>Ball joints can't bend further.</summary>
+	const float WidestSwing = 89;
+
+	sealed class Bone
+	{
+		public string Name;
+		public int Parent;
+		public Transform Local;
+
+		/// <summary>The bone's place in the model, without its scale.</summary>
+		public Transform Pose;
+
+		/// <summary>From the bone with its scale to the pose.</summary>
+		public Matrix4x4 Offset;
+	}
+
+	/// <summary>The name that an animation has in models.</summary>
+	public static string AnimationName( string package ) => package[(package.LastIndexOf( '/' ) + 1)..];
+
+	protected override object Load()
+	{
+		var data = SkeletalMeshData.Read( Host.Library.Open( package ), export );
+		var bones = ReadBones( data );
+		var builder = Model.Builder.WithName( Path );
+		foreach ( var bone in bones ) builder.AddBone( bone.Name, bone.Pose.Position, bone.Pose.Rotation, bone.Parent < 0 ? null : bones[bone.Parent].Name );
+		if ( data.Lod is { } lod )
+			foreach ( var section in lod.Sections ) AddMesh( builder, data, lod, section );
+		if ( Host.Library.Open( data.PhysicsAsset.Package ) is { } physics ) AddRagdoll( builder, bones, physics );
+
+		if ( Host.Library.TryFind( data.Skeleton, out var skeletonPackage, out int skeleton ) )
+		{
+			var tree = SkeletonData.Read( skeletonPackage, skeleton );
+			var modes = skeletonPackage.Properties( skeleton ).Array<PropertyBag>( "BoneTree" )
+				.Select( b => b.Get( "TranslationRetargetingMode", "EBoneTranslationRetargetingMode::Animation" ).EndsWith( "::Skeleton" ) ).ToArray();
+			foreach ( var name in Host.AnimationsFor( data.Skeleton ) ) AddAnimation( builder, bones, tree, modes, name );
+		}
+		return builder.Create();
+	}
+
+	static Bone[] ReadBones( SkeletalMeshData data )
+	{
+		var bones = new Bone[data.Bones.Length];
+		var world = new Matrix4x4[bones.Length];
+		for ( int i = 0; i < bones.Length; i++ )
+		{
+			var (name, parent, local) = data.Bones[i];
+			local = Space.Place( local );
+			world[i] = parent < 0 ? local.ToMatrix() : local.ToMatrix() * world[parent];
+			world[i].TryDecompose( out var pose );
+			pose.Scale = 1;
+			Matrix4x4.Invert( world[i], out var inverse );
+			bones[i] = new() { Name = name, Parent = parent, Local = local, Pose = pose, Offset = pose.ToMatrix() * inverse };
+		}
+		return bones;
+	}
+
+	void AddMesh( ModelBuilder builder, SkeletalMeshData data, MeshLod lod, MeshSection section )
+	{
+		var indices = Geometry.Indices( lod, section );
+		if ( indices.Length == 0 ) return;
+		var source = Geometry.Vertices( lod, section );
+		var vertices = new SkinnedVertex[source.Length];
+		var bounds = Geometry.Bounds( source, indices );
+		int count = lod.BonesPerVertex;
+		Span<(int Weight, byte Bone)> skin = stackalloc (int, byte)[count];
+		for ( int i = 0; i < vertices.Length; i++ )
+		{
+			int at = (section.FirstVertex + i) * count;
+			for ( int j = 0; j < count; j++ )
+			{
+				int weight = lod.BoneWeights[at + j];
+				skin[j] = (weight, weight == 0 ? (byte)0 : (byte)section.Bones[lod.BoneIndices[at + j]]);
+			}
+			// Models only have four bones for each vertex.
+			skin.Sort( ( a, b ) => b.Weight.CompareTo( a.Weight ) );
+			int total = Math.Max( skin[0].Weight + skin[1].Weight + skin[2].Weight + skin[3].Weight, 1 );
+			byte y = (byte)(skin[1].Weight * 255 / total), z = (byte)(skin[2].Weight * 255 / total), w = (byte)(skin[3].Weight * 255 / total);
+			vertices[i] = new()
+			{
+				Position = source[i].Position,
+				Normal = source[i].Normal,
+				Tangent = source[i].Tangent,
+				TexCoord = source[i].TexCoord,
+				BlendIndices = new( skin[0].Bone, skin[1].Bone, skin[2].Bone, skin[3].Bone ),
+				BlendWeights = new( (byte)(255 - y - z - w), y, z, w )
+			};
+		}
+		var mesh = new Mesh( Host.LoadMaterial( data.Materials.ElementAtOrDefault( section.Material ) ) ) { Bounds = bounds };
+		mesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
+		mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
+		builder.AddMesh( mesh );
+	}
+
+	void AddAnimation( ModelBuilder builder, Bone[] bones, SkeletonBone[] tree, bool[] keepsPosition, string name )
+	{
+		AnimationData data;
+		try
+		{
+			var source = Host.Library.Open( name );
+			data = AnimationData.Read( source, source.FindExport( "AnimSequence" ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"{name} can't be read. {e.Message}" );
+			return;
+		}
+		// These only change another animation.
+		if ( data.IsAdditive || data.Frames == 0 ) return;
+
+		var tracks = new (AnimationData.Track Track, bool KeepsPosition)[bones.Length];
+		foreach ( var track in data.Tracks )
+		{
+			int bone = Array.FindIndex( bones, b => b.Name.Equals( tree[track.Bone].Name, StringComparison.OrdinalIgnoreCase ) );
+			if ( bone >= 0 ) tracks[bone] = (track, track.Bone < keepsPosition.Length && keepsPosition[track.Bone]);
+		}
+
+		float rate = data.Frames > 1 && data.Length > 0 ? (data.Frames - 1) / data.Length : 30;
+		var animation = builder.AddAnimation( AnimationName( name ), rate ).WithLooping( true );
+		var world = new Matrix4x4[bones.Length];
+		var poses = new Transform[bones.Length];
+		var frame = new Transform[bones.Length];
+		for ( int f = 0; f < data.Frames; f++ )
+		{
+			for ( int i = 0; i < bones.Length; i++ )
+			{
+				var local = bones[i].Local;
+				if ( tracks[i].Track is { } track )
+				{
+					local = Space.Place( track.At( f, data.Frames, tree[track.Bone].Local ) );
+					if ( tracks[i].KeepsPosition ) local.Position = bones[i].Local.Position;
+				}
+				int parent = bones[i].Parent;
+				world[i] = parent < 0 ? local.ToMatrix() : local.ToMatrix() * world[parent];
+				(bones[i].Offset * world[i]).TryDecompose( out poses[i] );
+				// Bones only have one scale. Parts that are scaled away stay just above nothing.
+				poses[i].Scale = Math.Max( (Math.Abs( poses[i].Scale.x ) + Math.Abs( poses[i].Scale.y ) + Math.Abs( poses[i].Scale.z )) / 3, 0.001f );
+				frame[i] = parent < 0 ? poses[i] : poses[parent].ToLocal( poses[i] );
+			}
+			animation.AddFrame( frame );
+		}
+	}
+
+	static void AddRagdoll( ModelBuilder builder, Bone[] bones, UnrealPackage physics )
+	{
+		int asset = physics.FindExport( "PhysicsAsset" );
+		if ( asset < 0 ) return;
+		var properties = physics.Properties( asset );
+		var bodies = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		var surface = Surface.FindByName( "metal" );
+		foreach ( var reference in properties.Array<ObjectRef>( "SkeletalBodySetups" ) )
+		{
+			if ( reference.Export < 0 ) continue;
+			var setup = physics.Properties( reference.Export );
+			var bone = Array.Find( bones, b => b.Name.Equals( setup.Get<string>( "BoneName" ), StringComparison.OrdinalIgnoreCase ) );
+			var shapes = CollisionShapes.Read( setup );
+			if ( bone is null || shapes.IsEmpty || bodies.ContainsKey( bone.Name ) ) continue;
+			// Shapes are smaller or larger along with the bone.
+			Matrix4x4.Invert( bone.Offset, out var scaled );
+			scaled.TryDecompose( out var size );
+			float mass = Math.Max( Volume( shapes ) * size.Scale.x * size.Scale.y * size.Scale.z * Density, LightestLimb );
+			var body = builder.AddBody( mass, surface, bone.Name ).SetBindPose( bone.Pose ).SetDamping( 0.1f, 1 );
+			Geometry.AddShapes( body, shapes, new( Vector3.Zero, Rotation.Identity, size.Scale ) );
+			bodies[bone.Name] = bodies.Count;
+		}
+
+		foreach ( var reference in properties.Array<ObjectRef>( "ConstraintSetup" ) )
+		{
+			if ( reference.Export < 0 ) continue;
+			var constraint = physics.Properties( reference.Export ).Struct( "DefaultInstance" );
+			if ( !bodies.TryGetValue( constraint.Get( "ConstraintBone1", "" ), out int child )
+				|| !bodies.TryGetValue( constraint.Get( "ConstraintBone2", "" ), out int parent ) || child == parent ) continue;
+			AddJoint( builder, constraint, child, parent );
+		}
+	}
+
+	static void AddJoint( ModelBuilder builder, PropertyBag constraint, int child, int parent )
+	{
+		var profile = constraint.Struct( "ProfileInstance" );
+		var cone = profile.Struct( "ConeLimit" );
+		var twist = profile.Struct( "TwistLimit" );
+		float? twistLimit = Limit( twist, "TwistMotion", "TwistLimitDegrees" );
+		float? swing1 = Limit( cone, "Swing1Motion", "Swing1LimitDegrees" ), swing2 = Limit( cone, "Swing2Motion", "Swing2LimitDegrees" );
+		Transform childFrame = Frame( constraint, "Pos1", "PriAxis1", "SecAxis1" ), parentFrame = Frame( constraint, "Pos2", "PriAxis2", "SecAxis2" );
+		if ( twistLimit == 0 && swing1 == 0 && swing2 == 0 )
+		{
+			builder.AddFixedJoint( child, parent, childFrame, parentFrame );
+			return;
+		}
+		// The cone is the same in both directions, so it's as wide as the wider one.
+		var joint = builder.AddBallJoint( child, parent, childFrame, parentFrame )
+			.WithSwingLimit( Math.Min( Math.Max( swing1 ?? WidestSwing, swing2 ?? WidestSwing ), WidestSwing ) );
+		if ( twistLimit is { } limit ) joint.WithTwistLimit( -limit, limit );
+	}
+
+	/// <summary>How far a joint turns in degrees, or null if there's no limit.</summary>
+	static float? Limit( PropertyBag limits, string motion, string degrees ) => limits.Get( motion, "ACM_Limited" ) switch
+	{
+		"EAngularConstraintMotion::ACM_Free" or "ACM_Free" => null,
+		"EAngularConstraintMotion::ACM_Locked" or "ACM_Locked" => 0,
+		_ => limits.Get( degrees, 45f )
+	};
+
+	/// <summary>Joints twist around their X axis in Unreal, and around Z here.</summary>
+	static Transform Frame( PropertyBag constraint, string position, string primary, string secondary )
+	{
+		var twist = Space.Direction( constraint.Get( primary, new Vector3( 1, 0, 0 ) ) ).Normal;
+		var side = Space.Direction( constraint.Get( secondary, new Vector3( 0, 1, 0 ) ) ).Normal;
+		return new( Space.Position( constraint.Get<Vector3>( position ) ), Rotation.LookAt( side, twist ) );
+	}
+
+	static float Volume( CollisionShapes shapes )
+	{
+		float volume = 0;
+		foreach ( var hull in shapes.Hulls ) volume += BBox.FromPoints( hull.Points ).Volume / 2;
+		foreach ( var box in shapes.Boxes ) volume += box.Extents.x * box.Extents.y * box.Extents.z * 8;
+		foreach ( var sphere in shapes.Spheres ) volume += Ball( sphere.Radius );
+		foreach ( var capsule in shapes.Capsules ) volume += Ball( capsule.Radius ) + MathF.PI * capsule.Radius * capsule.Radius * capsule.Start.Distance( capsule.End );
+		return volume;
+
+		static float Ball( float radius ) => MathF.PI * 4 / 3 * radius * radius * radius;
+	}
+}

@@ -1,0 +1,387 @@
+using UnrealEngine4.Formats;
+
+namespace UnrealEngine4;
+
+internal sealed class MapLoader( string package, string title ) : SceneLoader<GameMount>
+{
+	public override string Title => title;
+
+	/// <summary>A static mesh that's ready to be placed.</summary>
+	sealed record Shape( StaticMeshData Data, StaticGeometry.Part[] Parts, CollisionShapes Collision );
+
+	readonly Dictionary<ObjectRef, Shape> shapes = [];
+	readonly Dictionary<ObjectRef, DecalDefinition> decals = [];
+	readonly HashSet<string> visited = new( StringComparer.OrdinalIgnoreCase );
+	StaticGeometry geometry;
+	List<Model> models = [];
+	PhysicsGroupDescription physics;
+	Transform? start;
+
+	protected override void BuildScene()
+	{
+		geometry = new();
+		start = null;
+		try
+		{
+			Visit( package, Transform.Zero );
+			var world = new GameObject( true, "World" );
+			models = geometry.Build( world, Path );
+			physics = geometry.CreatePhysics( Path );
+			if ( physics is not null )
+			{
+				var collider = world.AddComponent<PhysicsCollider>();
+				collider.Physics = physics;
+				collider.Static = true;
+			}
+			if ( start is { } place ) AddSpawn( world.Scene, place );
+			new GameObject( true, "Ambient light" ).AddComponent<AmbientLight>().Color = Color.White * Host.Ambience;
+		}
+		finally
+		{
+			geometry = null;
+			shapes.Clear();
+			decals.Clear();
+			visited.Clear();
+		}
+	}
+
+	protected override void OnSceneUnloaded()
+	{
+		models = [];
+		physics = null;
+	}
+
+	void Visit( string name, Transform origin )
+	{
+		if ( !visited.Add( name ) || Host.Library.Open( name ) is not { } source ) return;
+		var level = new LevelData( Host.Library, source );
+		foreach ( var actor in level.Actors )
+		{
+			// What players carry isn't part of the level.
+			if ( actor.IsPlayer || actor.Class == "PlayerStart" )
+			{
+				FindStart( level, actor, origin );
+				continue;
+			}
+			if ( actor.Properties.Get( "bHidden", false ) ) continue;
+			foreach ( var component in actor.Components )
+			{
+				if ( !component.Get( "bVisible", true ) || component.Get( "bHiddenInGame", false ) ) continue;
+				try
+				{
+					Add( level, component, origin );
+				}
+				catch ( Exception e )
+				{
+					Log.Warning( $"{name}: {actor.Name} has a {component.Class} that can't be read. {e.Message}" );
+				}
+			}
+		}
+		foreach ( var (part, place) in level.Parts() )
+			if ( !Host.IsAlternative( part ) ) Visit( part, place.Within( origin ) );
+	}
+
+	void Add( LevelData level, LevelData.Component component, Transform origin )
+	{
+		Transform Place() => level.Place( component ).Within( origin );
+		switch ( component.Class )
+		{
+			case "StaticMeshComponent": AddMesh( component, Place() ); break;
+			case "SplineMeshComponent": AddSpline( component, Place() ); break;
+			case "InstancedStaticMeshComponent" or "HierarchicalInstancedStaticMeshComponent" or "FoliageInstancedStaticMeshComponent":
+				foreach ( var instance in level.Instances( component ) ) AddMesh( component, instance.Within( Place() ) );
+				break;
+			case "LandscapeComponent": AddLandscape( level, component, Place() ); break;
+			case "SkeletalMeshComponent": AddCharacter( component, Place() ); break;
+			case "PointLightComponent" or "SpotLightComponent" or "DirectionalLightComponent": AddLight( component, Place() ); break;
+			case "DecalComponent": AddDecal( component, Place() ); break;
+			case "AudioComponent": AddSound( component, Place() ); break;
+			case "SphereReflectionCaptureComponent" or "BoxReflectionCaptureComponent": AddProbe( component, Place() ); break;
+		}
+	}
+
+	Shape ShapeOf( ObjectRef asset )
+	{
+		if ( shapes.TryGetValue( asset, out var shape ) ) return shape;
+		if ( !Host.Library.TryFind( asset, out var source, out int export ) ) return shapes[asset] = null;
+		var data = StaticMeshData.Read( source, export );
+		if ( data.Lod is not { } lod ) return shapes[asset] = null;
+		var parts = lod.Sections.Select( s => Part( Geometry.Vertices( lod, s ), Geometry.Indices( lod, s ) ) ).ToArray();
+		return shapes[asset] = new( data, parts, CollisionShapes.Read( data.Collision ) );
+	}
+
+	static StaticGeometry.Part Part( Vertex[] vertices, int[] indices ) => new( vertices, indices, Geometry.Bounds( vertices, indices ) );
+
+	Material MaterialOf( LevelData.Component component, StaticMeshData mesh, int slot )
+	{
+		var replacement = component.Properties.Array<ObjectRef>( "OverrideMaterials" ).ElementAtOrDefault( slot );
+		return Host.LoadMaterial( replacement.IsNull ? mesh.Materials.ElementAtOrDefault( slot ) : replacement );
+	}
+
+	static bool IsSolid( LevelData.Component component )
+	{
+		var body = component.Properties.Struct( "BodyInstance" );
+		return body.Get( "CollisionEnabled", "QueryAndPhysics" ).EndsWith( "Physics" )
+			&& body.Get( "CollisionProfileName", "" ) is not ("NoCollision" or "OverlapAll" or "OverlapAllDynamic" or "OverlapOnlyPawn" or "Trigger" or "Spectator" or "UI");
+	}
+
+	void AddMesh( LevelData.Component component, Transform place )
+	{
+		if ( place.Scale.x * place.Scale.y * place.Scale.z == 0 ) return;
+		var asset = component.Properties.Reference( "StaticMesh" );
+		if ( asset.IsNull ) return;
+		if ( component.Properties.Struct( "BodyInstance" ).Get( "bSimulatePhysics", false ) && Host.PathOf( asset ) is { } path )
+		{
+			var go = new GameObject( false, component.Owner.Name ) { WorldTransform = place };
+			var prop = go.AddComponent<Prop>();
+			prop.Model = Model.Load( path );
+			Replace( go.GetComponent<ModelRenderer>(), component, asset );
+			go.Enabled = true;
+			return;
+		}
+
+		if ( ShapeOf( asset ) is not { } shape ) return;
+		bool shadows = component.Get( "CastShadow", true );
+		for ( int i = 0; i < shape.Parts.Length; i++ )
+			geometry.Add( shape.Parts[i], place, MaterialOf( component, shape.Data, shape.Data.Lod.Sections[i].Material ), shadows );
+		if ( !IsSolid( component ) ) return;
+		if ( shape.Collision.IsEmpty || shape.Data.Collision.Get( "CollisionTraceFlag", "" ).EndsWith( "UseComplexAsSimple" ) )
+			Geometry.AddTriangles( geometry.Body( Surface ), shape.Data.Lod, place );
+		else
+			Geometry.AddShapes( geometry.Body( Surface ), shape.Collision, place );
+	}
+
+	const string Surface = "default";
+
+	/// <summary>A mesh that's bent along a curve.</summary>
+	void AddSpline( LevelData.Component component, Transform place )
+	{
+		if ( ShapeOf( component.Properties.Reference( "StaticMesh" ) ) is not { } shape ) return;
+		var curve = SplineCurve.Read( component.Properties );
+		var bounds = shape.Parts.Select( p => p.Bounds ).Aggregate( ( a, b ) => a.AddBBox( b ) );
+		for ( int i = 0; i < shape.Parts.Length; i++ )
+		{
+			var part = shape.Parts[i];
+			var vertices = Array.ConvertAll( part.Vertices, v => curve.Bend( v, bounds ) );
+			geometry.Add( Part( vertices, part.Indices ), place, MaterialOf( component, shape.Data, shape.Data.Lod.Sections[i].Material ), component.Get( "CastShadow", true ) );
+			if ( IsSolid( component ) && part.Indices.Length > 0 )
+				geometry.Body( Surface ).AddMesh( Array.ConvertAll( vertices, v => place.PointToWorld( v.Position ) ), Array.ConvertAll( part.Indices, x => (uint)x ), default );
+		}
+	}
+
+	void AddLandscape( LevelData level, LevelData.Component component, Transform place )
+	{
+		if ( !Host.Library.TryFind( component.Properties.Reference( "HeightmapTexture" ), out var source, out int export ) ) return;
+		var texture = TextureData.Read( source, export );
+		if ( texture.Format != "PF_B8G8R8A8" ) return;
+		var (data, width, _) = texture.Mips[0];
+		var pixels = data.Read();
+		int quads = component.Get( "ComponentSizeQuads", 0 ), size = component.Get( "SubsectionSizeQuads", quads ), side = quads + 1;
+		var bias = component.Get<Vector4>( "HeightmapScaleBias" );
+		int left = (int)MathF.Round( bias.z * width ), top = (int)MathF.Round( bias.w * width );
+
+		// Neighboring sections have the pixels at their edge twice.
+		int Pixel( int i ) => i + Math.Min( i / size, quads / size - 1 );
+		float Height( int x, int y )
+		{
+			int at = ((top + Pixel( Math.Clamp( y, 0, quads ) )) * width + left + Pixel( Math.Clamp( x, 0, quads ) )) * 4;
+			return ((pixels[at + 2] << 8 | pixels[at + 1]) - 32768) / 128f;
+		}
+
+		int baseX = component.Get( "SectionBaseX", 0 ), baseY = component.Get( "SectionBaseY", 0 );
+		var vertices = new Vertex[side * side];
+		for ( int y = 0; y < side; y++ )
+			for ( int x = 0; x < side; x++ )
+			{
+				// The scale is part of the normal, because these triangles are far from square before it.
+				float dx = (Height( x + 1, y ) - Height( x - 1, y )) / 2 * place.Scale.z / place.Scale.x, dy = (Height( x, y + 1 ) - Height( x, y - 1 )) / 2 * place.Scale.z / place.Scale.y;
+				var normal = Space.Direction( new Vector3( -dx, -dy, 1 ) ).Normal;
+				vertices[y * side + x] = new()
+				{
+					Position = place.PointToWorld( Space.Position( new( x, y, Height( x, y ) ) ) ),
+					Normal = place.Rotation * normal,
+					Tangent = new( place.Rotation * new Vector3( normal.z, 0, -normal.x ).Normal, 1 ),
+					TexCoord = new( baseX + x, baseY + y )
+				};
+			}
+		var indices = new List<int>( quads * quads * 6 );
+		for ( int y = 0; y < quads; y++ )
+			for ( int x = 0; x < quads; x++ )
+			{
+				int i = y * side + x;
+				indices.AddRange( [i, i + side + 1, i + 1, i, i + side, i + side + 1] );
+			}
+
+		int[] triangles = [.. indices];
+		var parent = level.Actors.First( a => a == component.Owner ).Properties.Reference( "LandscapeMaterial" );
+		geometry.Add( Part( vertices, triangles ), Transform.Zero, Host.LoadMaterial( parent ), component.Get( "CastShadow", true ) );
+		geometry.Body( Surface ).AddMesh( Array.ConvertAll( vertices, v => v.Position ), Array.ConvertAll( triangles, x => (uint)x ), default );
+	}
+
+	void AddCharacter( LevelData.Component component, Transform place )
+	{
+		var asset = component.Properties.Reference( "SkeletalMesh" );
+		if ( Host.PathOf( asset ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return;
+		var go = new GameObject( false, component.Owner.Name ) { WorldTransform = place };
+		var renderer = go.AddComponent<SkinnedModelRenderer>();
+		renderer.Model = model;
+		renderer.UseAnimGraph = false;
+		renderer.RenderType = component.Get( "CastShadow", true ) ? ModelRenderer.ShadowRenderType.On : ModelRenderer.ShadowRenderType.Off;
+		Replace( renderer, component, asset );
+		var animation = component.Properties.Struct( "AnimationData" ).Reference( "AnimToPlay" );
+		if ( !component.Get( "AnimationMode", "" ).EndsWith( "AnimationSingleNode" ) && component.Properties.Reference( "AnimClass" ) is { IsNull: false } blueprint )
+			animation = AnimationBlueprint.Start( Host.Library, blueprint );
+		if ( !animation.IsNull && SkeletalModelLoader.AnimationName( animation.Package ) is var name
+			&& Enumerable.Range( 0, model.AnimationCount ).Any( i => model.GetAnimationName( i ) == name ) )
+		{
+			renderer.Sequence.Name = name;
+			renderer.Sequence.Looping = true;
+		}
+		go.Enabled = true;
+	}
+
+	/// <summary>Puts the materials of a component on a model instead of those that it comes with.</summary>
+	void Replace( ModelRenderer renderer, LevelData.Component component, ObjectRef mesh )
+	{
+		if ( renderer?.Model is not { } model || !Host.Library.TryFind( mesh, out var source, out int export ) ) return;
+		var replacements = component.Properties.Array<ObjectRef>( "OverrideMaterials" ).ToArray();
+		if ( replacements.All( r => r.IsNull ) ) return;
+		var slots = source.ClassName( export ) == "SkeletalMesh" ? SkeletalMeshData.Read( source, export ).Materials : StaticMeshData.Read( source, export ).Materials;
+		for ( int i = 0; i < Math.Min( slots.Length, replacements.Length ); i++ )
+		{
+			int index = model.Materials.IndexOf( Host.LoadMaterial( slots[i] ) );
+			if ( index >= 0 && Host.LoadMaterial( replacements[i] ) is { } material ) renderer.Materials.SetOverride( index, material );
+		}
+	}
+
+	/// <summary>Makes lights have their intensity at a distance of one meter.</summary>
+	const float Attenuation = 100 * 100 * Space.Scale * Space.Scale / 240;
+
+	void AddLight( LevelData.Component component, Transform place )
+	{
+		if ( !component.Get( "bAffectsWorld", true ) ) return;
+		var tint = (Color)component.Get( "LightColor", (Color32)Color.White );
+		tint = new( SrgbToLinear( tint.r ), SrgbToLinear( tint.g ), SrgbToLinear( tint.b ) );
+		bool isSpot = component.Class == "SpotLightComponent", isSun = component.Class == "DirectionalLightComponent";
+		float intensity = component.Get( "Intensity", isSun ? 10f : 5000f );
+		float inner = component.Get( "InnerConeAngle", 0f ), outer = Math.Clamp( component.Get( "OuterConeAngle", 44f ), 1, 80 );
+		bool isPhysical = component.Get( "bUseInverseSquaredFalloff", true );
+		if ( !isSun )
+		{
+			// The brightness is that at one centimeter.
+			intensity *= !isPhysical ? 1 : component.Get( "IntensityUnits", "Unitless" ).Split( "::" )[^1] switch
+			{
+				"Candelas" => 1,
+				"Lumens" => isSpot ? 1 / (2 * MathF.PI * (1 - MathF.Cos( outer.DegreeToRadian() ))) : 1 / (4 * MathF.PI),
+				_ => 16 / 10000f
+			};
+		}
+		if ( intensity <= 0 ) return;
+
+		// Surfaces reflect all light here, and only its share in one direction in Unreal.
+		var color = tint * (intensity / MathF.PI * Host.Exposure);
+		float radius = component.Get( "AttenuationRadius", 1000f ) * Space.Scale;
+		var go = new GameObject( true, component.Owner.Name ) { WorldTransform = new( place.Position, place.Rotation ) };
+		Light light;
+		if ( isSun ) light = go.AddComponent<DirectionalLight>();
+		else if ( isSpot )
+		{
+			var spot = go.AddComponent<SpotLight>();
+			spot.Radius = radius;
+			spot.Attenuation = isPhysical ? Attenuation : 0;
+			spot.ConeOuter = outer;
+			spot.ConeInner = Math.Min( inner, outer );
+			light = spot;
+		}
+		else
+		{
+			var point = go.AddComponent<PointLight>();
+			point.Radius = radius;
+			point.Attenuation = isPhysical ? Attenuation : 0;
+			light = point;
+		}
+		light.LightColor = color;
+		light.Shadows = component.Get( "CastShadows", true );
+	}
+
+	static float SrgbToLinear( float c ) => c <= 0.04045f ? c / 12.92f : MathF.Pow( (c + 0.055f) / 1.055f, 2.4f );
+
+	void AddDecal( LevelData.Component component, Transform place )
+	{
+		var asset = component.Properties.Reference( "DecalMaterial" );
+		if ( !decals.TryGetValue( asset, out var definition ) ) decals[asset] = definition = (Host.LoaderFor( asset ) as MaterialLoader)?.CreateDecal();
+		if ( definition is null ) return;
+		// The image has its right side along Z and its lower side along Y.
+		var size = component.Get( "DecalSize", new Vector3( 128, 256, 256 ) ) * place.Scale.Abs() * 2 * Space.Scale;
+		var go = new GameObject( true, component.Owner.Name )
+		{
+			WorldTransform = new( place.Position, place.Rotation * Rotation.LookAt( Vector3.Forward, Vector3.Left ) )
+		};
+		var decal = go.AddComponent<Decal>();
+		decal.Decals = [definition];
+		decal.Size = new( size.z, size.y );
+		decal.Depth = size.x;
+		decal.SortLayer = (uint)Math.Max( component.Get( "SortOrder", 0 ), 0 );
+	}
+
+	void AddSound( LevelData.Component component, Transform place )
+	{
+		var asset = component.Properties.Reference( "Sound" );
+		if ( !component.Get( "bAutoActivate", true ) || Host.PathOf( asset ) is not { } path || !Host.Library.Properties( asset ).Get( "bLooping", false ) ) return;
+		if ( SoundFile.Load( path ) is not { } file ) return;
+		var attenuation = component.Get( "bOverrideAttenuation", false ) ? component.Properties.Struct( "AttenuationOverrides" )
+			: Host.Library.Properties( component.Properties.Reference( "AttenuationSettings" ) ).Struct( "Attenuation" );
+		bool isEverywhere = !component.Get( "bAllowSpatialization", true ) || !component.Get( "bOverrideAttenuation", false ) && component.Properties.Reference( "AttenuationSettings" ).IsNull;
+		var sound = new GameObject( true, component.Owner.Name ) { WorldPosition = place.Position }.AddComponent<SoundPointComponent>();
+		sound.SoundEvent = new()
+		{
+			Sounds = [file],
+			Volume = component.Get( "VolumeMultiplier", 1f ) * Host.Library.Properties( asset ).Get( "Volume", 1f ),
+			Pitch = component.Get( "PitchMultiplier", 1f ) * Host.Library.Properties( asset ).Get( "Pitch", 1f ),
+			UI = isEverywhere,
+			Distance = (attenuation.Get( "AttenuationShapeExtents", new Vector3( 400, 0, 0 ) ).x + attenuation.Get( "FalloffDistance", 3600f )) * Space.Scale,
+			EmbeddedResource = new() { ResourceCompiler = "embed" }
+		};
+	}
+
+	static void AddProbe( LevelData.Component component, Transform place )
+	{
+		bool isBox = component.Class == "BoxReflectionCaptureComponent";
+		var size = isBox ? place.Scale.Abs() * 2 * Space.Scale : component.Get( "InfluenceRadius", 3000f ) * 2 * Space.Scale;
+		var probe = new GameObject( true, "Reflections" ) { WorldTransform = new( place.Position, place.Rotation ) }.AddComponent<EnvmapProbe>( false );
+		probe.Mode = EnvmapProbe.EnvmapProbeMode.Realtime;
+		probe.UpdateStrategy = EnvmapProbe.CubemapDynamicUpdate.OnEnabled;
+		probe.Projection = isBox ? SceneCubemap.ProjectionMode.Box : SceneCubemap.ProjectionMode.Sphere;
+		probe.Bounds = BBox.FromPositionAndSize( 0, size );
+		probe.Feathering = Math.Max( isBox ? component.Get( "BoxTransitionDistance", 100f ) * Space.Scale : size.x / 10, 1 );
+		probe.Enabled = true;
+	}
+
+	void FindStart( LevelData level, LevelData.Actor actor, Transform origin )
+	{
+		// The place of a player who's already there counts more than one where players would appear.
+		if ( start is not null && !actor.IsPlayer ) return;
+		var root = actor.Properties.Reference( "RootComponent" );
+		if ( (actor.Components.Find( c => c.Export == root.Export ) ?? actor.Components.FirstOrDefault()) is { } component )
+			start = level.Place( component ).Within( origin );
+	}
+
+	static readonly BBox player = new( new Vector3( -16, -16, 0 ), new Vector3( 16, 16, 72 ) );
+
+	/// <summary>Players have no body in some games, and can start in furniture. This looks for the nearest place where one fits.</summary>
+	static void AddSpawn( Scene scene, Transform start )
+	{
+		var spawn = new GameObject( true, "Spawn" ) { WorldTransform = new( start.Position, Rotation.FromYaw( start.Rotation.Yaw() ) ) };
+		spawn.AddComponent<SpawnPoint>();
+		for ( int distance = 0; distance <= 96; distance += 16 )
+			for ( int angle = 0; angle < (distance == 0 ? 1 : 360); angle += 45 )
+				for ( int height = 2; height <= 80; height += 13 )
+				{
+					var from = start.Position + Rotation.FromYaw( angle ) * Vector3.Forward * distance + Vector3.Up * height;
+					var trace = scene.Trace.Box( player, from, from + Vector3.Down * 120 ).Run();
+					if ( trace.StartedSolid || !trace.Hit ) continue;
+					spawn.WorldPosition = trace.EndPosition;
+					return;
+				}
+	}
+}

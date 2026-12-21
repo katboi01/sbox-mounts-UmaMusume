@@ -1,24 +1,33 @@
-
 # This file describes files and paths that should not be tracked by Git version control
 # https://git-scm.com/docs/gitignore
 
-# Auto-generated code editor files
-*/.vs/*
-*/.vscode/*
+# Code editor files
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
 *.slnx
 *.user
-*.csproj
-*idea
-*/obj
-*/bin
-*/Properties/*
-*/code/obj/*
-*/code/Properties/*
-*launchSettings.json
+*.suo
+launchSettings.json
 
-# Auto-generated asset related files
-*/.sbox/*
+# Compiler output
+obj/
+bin/
+
+# Files s&box generates
+.sbox/
 *.generated.*
 *.*_c
 *.los
 *.vpk
+
+# Builds of the mounts
+/Release/
+Exports/
+
+# Operating system files
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,100 @@
+using UnrealEngine4.Formats;
+using BlendMode = UnrealEngine4.Formats.BlendMode;
+
+namespace UnrealEngine4;
+
+internal sealed class MaterialLoader( string package, int export ) : ResourceLoader<GameMount>
+{
+	protected override object Load()
+	{
+		var data = Read();
+		var look = new MaterialLook( data, Host.Library );
+		var material = Material.Create( Path, "shaders/ue4/standard.shader" );
+		bool isAdditive = data.Blend == BlendMode.Additive;
+		material.SetFeature( "F_ALPHA_TEST", data.Blend == BlendMode.Masked ? 1 : 0 );
+		material.SetFeature( "F_TRANSLUCENT", data.Blend is BlendMode.Translucent or BlendMode.Modulate ? 1 : 0 );
+		material.SetFeature( "F_ADDITIVE", isAdditive ? 1 : 0 );
+		material.SetFeature( "F_RENDER_BACKFACES", data.IsTwoSided ? 1 : 0 );
+		material.Set( "g_bUnlit", data.Shading == "MSM_Unlit" );
+		material.Set( "g_flAlphaTestReference", data.OpacityClip );
+
+		material.Set( "g_tColor", Host.LoadTexture( look.Color ) ?? Texture.White );
+		material.Set( "g_vTint", ToVector( look.Tint ) );
+		material.Set( "g_vTiling", look.Tiling );
+		material.Set( "g_flLighten", look.Lighten );
+		material.Set( "g_flDesaturation", look.Desaturation );
+		material.Set( "g_tEmission", Host.LoadTexture( look.Emission ) ?? Texture.White );
+		material.Set( "g_vEmissionTint", ToVector( look.EmissionTint ) );
+		if ( Host.LoadTexture( look.Normal ) is { } normal )
+		{
+			material.Set( "g_tNormal", normal );
+			material.Set( "g_flNormalStrength", 1f );
+		}
+
+		SetChannel( material, "Roughness", look.Roughness );
+		SetChannel( material, "Metalness", look.Metalness );
+		SetChannel( material, "Occlusion", look.Occlusion );
+		SetChannel( material, "Opacity", OpacityOf( look ) );
+		material.Set( "g_flRoughnessScale", look.RoughnessScale );
+		material.Set( "g_flRoughnessOffset", look.RoughnessOffset );
+		material.Set( "g_flMetalnessScale", look.MetalnessScale );
+		material.Set( "g_flOpacityScale", look.OpacityScale );
+		return material;
+	}
+
+	internal MaterialData Read()
+	{
+		var source = Host.Library.Open( package );
+		return MaterialData.Read( Host.Library, source.Reference( export + 1 ) );
+	}
+
+	/// <summary>Returns null if the material isn't for decals, or if there's nothing to see.</summary>
+	internal DecalDefinition CreateDecal()
+	{
+		var data = Read();
+		if ( data.Domain != "MD_DeferredDecal" ) return null;
+		var look = new MaterialLook( data, Host.Library );
+		if ( Host.LoadTexture( look.Color ) is not { } color ) return null;
+		var opacity = OpacityOf( look );
+		if ( opacity != new MaterialLook.Channel( look.Color, 3 ) && Host.LoadTexture( opacity.Texture ) is { } mask ) color = Combine( color, mask, opacity.Index );
+		return new()
+		{
+			ColorTexture = color,
+			NormalTexture = Host.LoadTexture( look.Normal ),
+			Tint = look.Tint.WithAlpha( Math.Min( look.OpacityScale, 1 ) ),
+			Width = 1,
+			Height = 1,
+			EmbeddedResource = new() { ResourceCompiler = "embed" }
+		};
+	}
+
+	/// <summary>Decals only have opacity in the alpha channel of their color.</summary>
+	Texture Combine( Texture color, Texture mask, int channel )
+	{
+		Color32[] pixels = color.GetPixels(), opacity = mask.GetPixels();
+		var result = new byte[pixels.Length * 4];
+		for ( int y = 0; y < color.Height; y++ )
+			for ( int x = 0; x < color.Width; x++ )
+			{
+				int i = y * color.Width + x;
+				var other = opacity[y * mask.Height / color.Height * mask.Width + x * mask.Width / color.Width];
+				(result[i * 4], result[i * 4 + 1], result[i * 4 + 2]) = (pixels[i].r, pixels[i].g, pixels[i].b);
+				result[i * 4 + 3] = channel switch { 0 => other.r, 1 => other.g, 2 => other.b, _ => other.a };
+			}
+		return Texture.Create( color.Width, color.Height ).WithName( $"{Path}/decal" ).WithData( result ).WithMips().Finish();
+	}
+
+	/// <summary>Materials without a texture for it have their opacity in the alpha channel of their color.</summary>
+	internal static MaterialLook.Channel OpacityOf( MaterialLook look ) => look.Opacity.IsNull ? new( look.Color, 3 ) : look.Opacity;
+
+	void SetChannel( Material material, string name, MaterialLook.Channel channel )
+	{
+		var texture = Host.LoadTexture( channel.Texture );
+		material.Set( $"g_t{name}Map", texture ?? Texture.White );
+		var mask = Vector4.Zero;
+		mask[texture is null ? 0 : channel.Index] = 1;
+		material.Set( $"g_v{name}Channel", mask );
+	}
+
+	static Vector3 ToVector( Color color ) => new( color.r, color.g, color.b );
+}
