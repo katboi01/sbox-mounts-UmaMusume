@@ -71,6 +71,20 @@ public sealed class Mount : GameMount
 
 	internal override bool HasSolidRooms => true;
 
+	static readonly string[] hinged = ["SingleHinge_SM_SH_01", "DoubleHinge_SM_DH_00", "DoubleHinge_SM_DH_01", "DoubleHinge_Security_00", "DoubleHinge_Security_01",
+		"SecuritySingleDoor_01", "CharlieDoor_00", "CharlieDoor_01", "DinerExteriorDoorA", "SM_F_Door", "SM_F_Gate", "Chain_Fence_Door"];
+
+	static readonly string[] sliding = ["SVS_01", "VerticleSlider_WithWindow", "GreenRoomDoor_01", "Lasertag_Door1", "PartyDoor_Gate", "PartyDoor_Middle",
+		"SM_Cor_Door", "RIG_Folding", "UtilitySlideDoor", "VentHatch_Door", "Purple_Man_Door_Door", "OldWood", "Chain_Fence_Chain"];
+
+	internal override DoorLeaf DoorLeafOf( string blueprint, string mesh )
+	{
+		if ( mesh.Contains( "PartyDoorCurvedBlocker" ) ) return DoorLeaf.Slides;
+		if ( !blueprint.EndsWith( "_C" ) || !blueprint.Contains( "Door" ) && !blueprint.Contains( "Gate" ) ) return DoorLeaf.None;
+		if ( hinged.Any( mesh.Contains ) ) return DoorLeaf.Swings;
+		return sliding.Any( mesh.Contains ) ? DoorLeaf.Slides : DoorLeaf.None;
+	}
+
 	internal override bool IsStandInStart( string type ) => type is "SaveGameActor_C" or "FNAFAISpawnPoint" or "MoonmanSpawnPoint";
 
 	internal override bool IsMaster( string name ) => name.Contains( '/' + Master, StringComparison.OrdinalIgnoreCase );

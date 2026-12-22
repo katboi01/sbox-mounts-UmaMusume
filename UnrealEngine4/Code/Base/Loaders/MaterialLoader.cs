@@ -5,11 +5,12 @@ namespace UnrealEngine4;
 
 internal sealed class MaterialLoader( string package, int export ) : ResourceLoader<GameMount>
 {
-	protected override object Load()
+	protected override object Load() => Create( Host, Path, Read() );
+
+	internal static Material Create( GameMount host, string path, MaterialData data )
 	{
-		var data = Read();
-		var look = new MaterialLook( data, Host.Library );
-		var material = Material.Create( Path, "shaders/ue4/standard.shader" );
+		var look = new MaterialLook( data, host.Library );
+		var material = Material.Create( path, "shaders/ue4/standard.shader" );
 		bool isAdditive = data.Blend == BlendMode.Additive;
 		material.SetFeature( "F_ALPHA_TEST", data.Blend == BlendMode.Masked ? 1 : 0 );
 		material.SetFeature( "F_TRANSLUCENT", data.Blend is BlendMode.Translucent or BlendMode.Modulate ? 1 : 0 );
@@ -18,23 +19,27 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 		material.Set( "g_bUnlit", data.Shading == "MSM_Unlit" );
 		material.Set( "g_flAlphaTestReference", data.OpacityClip );
 
-		material.Set( "g_tColor", CreateEye( data ) ?? Host.LoadTexture( look.Color ) ?? Texture.White );
+		material.Set( "g_tColor", CreateEye( host, path, data ) ?? host.LoadTexture( look.Color ) ?? Texture.White );
 		material.Set( "g_vTint", ToVector( look.Tint ) );
 		material.Set( "g_vTiling", look.Tiling );
+		material.Set( "g_vCells", look.Cells );
+		material.Set( "g_flSheetsPerSecond", look.SheetsPerSecond );
+		material.Set( "g_vCellScale", look.CellScale );
+		material.Set( "g_vCellOffset", look.CellOffset );
 		material.Set( "g_flLighten", look.Lighten );
 		material.Set( "g_flDesaturation", look.Desaturation );
-		material.Set( "g_tEmission", Host.LoadTexture( look.Emission ) ?? Texture.White );
+		material.Set( "g_tEmission", host.LoadTexture( look.Emission ) ?? Texture.White );
 		material.Set( "g_vEmissionTint", ToVector( look.EmissionTint ) );
-		if ( Host.LoadTexture( look.Normal ) is { } normal )
+		if ( host.LoadTexture( look.Normal ) is { } normal )
 		{
 			material.Set( "g_tNormal", normal );
 			material.Set( "g_flNormalStrength", 1f );
 		}
 
-		SetChannel( material, "Roughness", look.Roughness );
-		SetChannel( material, "Metalness", look.Metalness );
-		SetChannel( material, "Occlusion", look.Occlusion );
-		SetChannel( material, "Opacity", OpacityOf( look ) );
+		SetChannel( host, material, "Roughness", look.Roughness );
+		SetChannel( host, material, "Metalness", look.Metalness );
+		SetChannel( host, material, "Occlusion", look.Occlusion );
+		SetChannel( host, material, "Opacity", OpacityOf( look ) );
 		material.Set( "g_flRoughnessScale", look.RoughnessScale );
 		material.Set( "g_flRoughnessOffset", look.RoughnessOffset );
 		material.Set( "g_flMetalnessScale", look.MetalnessScale );
@@ -43,9 +48,11 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 	}
 
 	/// <summary>The textures that the material uses.</summary>
-	internal IEnumerable<ObjectRef> Textures()
+	internal IEnumerable<ObjectRef> Textures() => Textures( Host, Read() );
+
+	internal static IEnumerable<ObjectRef> Textures( GameMount host, MaterialData data )
 	{
-		var look = new MaterialLook( Read(), Host.Library );
+		var look = new MaterialLook( data, host.Library );
 		return [look.Color, look.Normal, look.Emission, look.Roughness.Texture, look.Metalness.Texture, look.Occlusion.Texture, look.Opacity.Texture];
 	}
 
@@ -94,7 +101,7 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 	/// <summary>
 	/// Unreal's material for eyes shows the picture of an iris in a circle, and another one around it. Returns null for others.
 	/// </summary>
-	Texture CreateEye( MaterialData data )
+	static Texture CreateEye( GameMount host, string path, MaterialData data )
 	{
 		if ( data.Shading != "MSM_Eye" || Picture( "IrisColor" ) is not { } iris || Picture( "ScleraColor" ) is not { } white ) return null;
 		const int size = 512;
@@ -119,10 +126,10 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 				int i = (y * size + x) * 4;
 				(result[i], result[i + 1], result[i + 2], result[i + 3]) = (color.r, color.g, color.b, 255);
 			}
-		return Texture.Create( size, size ).WithName( $"{Path}/eye" ).WithData( result ).WithMips().Finish();
+		return Texture.Create( size, size ).WithName( $"{path}/eye" ).WithData( result ).WithMips().Finish();
 
 		float Number( string name, float other ) => data.Scalars.TryGetValue( name, out float value ) ? value : other;
-		Texture Picture( string name ) => Host.LoadTexture( data.Textures.FirstOrDefault( t => t.Name == name ).Texture );
+		Texture Picture( string name ) => host.LoadTexture( data.Textures.FirstOrDefault( t => t.Name == name ).Texture );
 	}
 
 	/// <summary>Light is what the color is multiplied by, before it's made brighter for screens.</summary>
@@ -135,9 +142,9 @@ internal sealed class MaterialLoader( string package, int export ) : ResourceLoa
 	/// <summary>Materials without a texture for it have their opacity in the alpha channel of their color.</summary>
 	internal static MaterialLook.Channel OpacityOf( MaterialLook look ) => look.Opacity.IsNull ? new( look.Color, 3 ) : look.Opacity;
 
-	void SetChannel( Material material, string name, MaterialLook.Channel channel )
+	static void SetChannel( GameMount host, Material material, string name, MaterialLook.Channel channel )
 	{
-		var texture = Host.LoadTexture( channel.Texture );
+		var texture = host.LoadTexture( channel.Texture );
 		material.Set( $"g_t{name}Map", texture ?? Texture.White );
 		var mask = Vector4.Zero;
 		mask[texture is null ? 0 : channel.Index] = 1;

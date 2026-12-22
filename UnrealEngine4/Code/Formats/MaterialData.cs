@@ -12,7 +12,10 @@ internal sealed class MaterialData
 	/// <param name="Sampler">How the texture is read, like SAMPLERTYPE_Normal.</param>
 	public readonly record struct TextureSample( string Name, ObjectRef Texture, string Sampler );
 
-	public string Name { get; private init; }
+	/// <summary>The parameter of Security Breach's screens for how many columns and rows of pictures there are.</summary>
+	public const string SheetSize = "#_C/R";
+
+	public string Name { get; private set; }
 	public BlendMode Blend { get; private set; }
 	public string Shading { get; private set; } = "MSM_DefaultLit";
 	public string Domain { get; private set; }
@@ -36,6 +39,8 @@ internal sealed class MaterialData
 				data.ReadMaterial( library, package, export, properties );
 				break;
 			}
+			// Instances that a level makes for its objects have no name that says anything.
+			if ( type == "MaterialInstanceDynamic" ) data.Name = properties.Reference( "Parent" ).Name ?? data.Name;
 			if ( !type.StartsWith( "MaterialInstance" ) && type != "LandscapeMaterialInstanceConstant" ) break;
 			if ( instances.Count > 32 ) throw new InvalidDataException( "The material is an instance of itself." );
 			instances.Push( properties );
@@ -54,6 +59,16 @@ internal sealed class MaterialData
 		OpacityClip = properties.Get( "OpacityMaskClipValue", OpacityClip );
 		for ( int i = 0; i < package.Exports.Length; i++ )
 			if ( package.Exports[i].Outer == export + 1 ) ReadExpression( library, package, i, 0 );
+		ReadScreen( properties.Struct( "CachedExpressionData" ).Struct( "Parameters" ) );
+	}
+
+	/// <summary>Later versions of the engine keep the parameters in a list instead. Screens can't do without them.</summary>
+	void ReadScreen( PropertyBag parameters )
+	{
+		var names = parameters.Struct( "RuntimeEntries" ).Array<PropertyBag>( "ParameterInfos" ).Select( p => p.Get<string>( "Name" ) ).ToArray();
+		if ( !names.Contains( SheetSize ) ) return;
+		foreach ( var (name, value) in names.Zip( parameters.Array<float>( "ScalarValues" ) ) )
+			if ( name is not null ) Scalars.TryAdd( name, value );
 	}
 
 	void ReadExpression( AssetLibrary library, UnrealPackage package, int export, int depth )

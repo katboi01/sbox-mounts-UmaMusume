@@ -17,6 +17,9 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 
 	readonly System.Collections.Concurrent.ConcurrentDictionary<ObjectRef, Shape> shapes = [];
 	readonly Dictionary<ObjectRef, DecalDefinition> decals = [];
+	readonly Dictionary<ObjectRef, Material> materials = [];
+	readonly Dictionary<string, Material> changedMaterials = [];
+	readonly HashSet<LevelData.Component> openDoors = [];
 	readonly HashSet<string> visited = new( StringComparer.OrdinalIgnoreCase );
 	StaticGeometry geometry;
 	List<Model> models = [];
@@ -48,10 +51,12 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		finally
 		{
 			geometry = null;
-			foreach ( var texture in prepared ) texture.Discard();
-			prepared = [];
+			loaded.Clear();
 			shapes.Clear();
 			decals.Clear();
+			materials.Clear();
+			changedMaterials.Clear();
+			openDoors.Clear();
 			visited.Clear();
 		}
 	}
@@ -92,36 +97,48 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		} );
 
 		// Textures take longest to read, and only making them has to happen here.
-		var materials = levels.SelectMany( x => x.Level.Actors ).SelectMany( a => a.Components )
+		var used = levels.SelectMany( x => x.Level.Actors ).SelectMany( a => a.Components )
 			.SelectMany( c => c.Properties.Array<ObjectRef>( "OverrideMaterials" ) )
 			.Concat( shapes.Values.Where( s => s is not null ).SelectMany( s => s.Data.Materials ) )
-			.Select( Host.LoaderFor ).OfType<MaterialLoader>().Distinct().ToArray();
+			.Where( m => Host.LoaderFor( m ) is MaterialLoader || IsChanged( m ) ).Distinct().ToArray();
 		var textures = new System.Collections.Concurrent.ConcurrentDictionary<TextureLoader, bool>();
-		Sandbox.Utility.Parallel.ForEach( materials, material =>
+		Sandbox.Utility.Parallel.ForEach( used, material =>
 		{
 			try
 			{
-				foreach ( var texture in material.Textures() )
+				foreach ( var texture in MaterialLoader.Textures( Host, MaterialData.Read( Host.Library, material ) ) )
 					if ( Host.LoaderFor( texture ) is TextureLoader loader ) textures.TryAdd( loader, true );
 			}
 			catch ( Exception ) { } // the material says so itself when it's loaded
 		} );
-		prepared = [.. textures.Keys];
-		Sandbox.Utility.Parallel.ForEach( prepared, texture =>
+		// All of them at once take several gigabytes, and as much again while they're made.
+		foreach ( var group in textures.Keys.Chunk( TexturesAtOnce ) )
 		{
-			try
+			Sandbox.Utility.Parallel.ForEach( group, texture =>
 			{
-				texture.Prepare();
+				try
+				{
+					texture.Prepare();
+				}
+				catch ( Exception ) { } // so does the texture
+			} );
+			foreach ( var texture in group )
+			{
+				if ( texture.IsReady ) loaded.Add( Texture.Load( texture.Path ) );
+				texture.Discard();
 			}
-			catch ( Exception ) { }
-		} );
+		}
 	}
 
-	TextureLoader[] prepared = [];
+	const int TexturesAtOnce = 48;
+
+	/// <summary>Keeps textures until the materials that use them are there.</summary>
+	readonly List<Texture> loaded = [];
 
 	void Add( LevelData level, Transform origin )
 	{
 		var name = level.Package.Name;
+		foreach ( var component in level.Actors.SelectMany( a => a.Components ) ) OpenDoor( level, component );
 		foreach ( var actor in level.Actors )
 		{
 			// What players carry isn't part of the level.
@@ -134,7 +151,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 			if ( actor.Properties.Get( "bHidden", false ) || Host.IsHidden( actor.Class ) ) continue;
 			foreach ( var component in actor.Components )
 			{
-				if ( !component.Get( "bVisible", true ) || component.Get( "bHiddenInGame", false ) ) continue;
+				if ( !component.Get( "bVisible", true ) || component.Get( "bHiddenInGame", false ) || IsGone( level, component ) ) continue;
 				try
 				{
 					Add( level, component, origin );
@@ -145,6 +162,23 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 				}
 			}
 		}
+	}
+
+	void OpenDoor( LevelData level, LevelData.Component component )
+	{
+		var mesh = component.Properties.Reference( component.Class == "SkeletalMeshComponent" ? "SkeletalMesh" : "StaticMesh" );
+		if ( mesh.IsNull ) return;
+		var leaf = Host.DoorLeafOf( component.Owner.Class, mesh.Name );
+		if ( leaf == GameMount.DoorLeaf.Slides ) openDoors.Add( component );
+		else if ( leaf == GameMount.DoorLeaf.Swings && ShapeOf( mesh ) is { } shape ) level.Open( component, level.Place( component ).PointToWorld( shape.Bounds.Center ) );
+	}
+
+	/// <summary>Whether something is a door that slid away, or attached to one.</summary>
+	bool IsGone( LevelData level, LevelData.Component component )
+	{
+		for ( int depth = 0; component is not null && depth < 16; depth++, component = level.Parent( component ) )
+			if ( openDoors.Contains( component ) ) return true;
+		return false;
 	}
 
 	void Add( LevelData level, LevelData.Component component, Transform origin )
@@ -179,10 +213,31 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 
 	static StaticGeometry.Part Part( Vertex[] vertices, int[] indices ) => new( vertices, indices, Geometry.Bounds( vertices, indices ) );
 
+	/// <summary>Whether a level has its own copy of a material, with other colors or textures.</summary>
+	static bool IsChanged( ObjectRef asset ) => asset.Class == "MaterialInstanceDynamic";
+
+	Material LoadMaterial( ObjectRef asset )
+	{
+		if ( !IsChanged( asset ) ) return Host.LoadMaterial( asset );
+		if ( materials.TryGetValue( asset, out var material ) ) return material;
+		if ( !Host.Library.TryFind( asset, out var source, out int export ) ) return materials[asset] = null;
+		var properties = source.Properties( export );
+		var parent = properties.Reference( "Parent" );
+		if ( !new[] { "ScalarParameterValues", "VectorParameterValues", "TextureParameterValues" }.Any( properties.Has ) ) return materials[asset] = LoadMaterial( parent );
+		// Most copies are the same as many others, and everything with one material is drawn at once.
+		var data = MaterialData.Read( Host.Library, asset );
+		if ( data.Domain is not (null or "MD_Surface") ) return materials[asset] = null;
+		var key = string.Join( '|', data.Scalars.Select( x => $"{x.Key}={x.Value:0.###}" ).Concat( data.Vectors.Select( x => $"{x.Key}={x.Value}" ) )
+			.Concat( data.Textures.Select( x => $"{x.Name}={x.Texture.Package}" ) ).Prepend( parent.Package ) );
+		if ( !changedMaterials.TryGetValue( key, out material ) )
+			changedMaterials[key] = material = MaterialLoader.Create( Host, $"{Path}/material_{changedMaterials.Count}", data );
+		return materials[asset] = material;
+	}
+
 	Material MaterialOf( LevelData.Component component, StaticMeshData mesh, int slot )
 	{
 		var replacement = component.Properties.Array<ObjectRef>( "OverrideMaterials" ).ElementAtOrDefault( slot );
-		return Host.LoadMaterial( replacement.IsNull ? mesh.Materials.ElementAtOrDefault( slot ) : replacement );
+		return LoadMaterial( replacement.IsNull ? mesh.Materials.ElementAtOrDefault( slot ) : replacement );
 	}
 
 	static bool IsSolid( LevelData.Component component )
@@ -320,7 +375,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		for ( int i = 0; i < Math.Min( slots.Length, replacements.Length ); i++ )
 		{
 			int index = model.Materials.IndexOf( Host.LoadMaterial( slots[i] ) );
-			if ( index >= 0 && Host.LoadMaterial( replacements[i] ) is { } material ) renderer.Materials.SetOverride( index, material );
+			if ( index >= 0 && LoadMaterial( replacements[i] ) is { } material ) renderer.Materials.SetOverride( index, material );
 		}
 	}
 
@@ -391,6 +446,7 @@ internal sealed class MapLoader( string package, string title ) : SceneLoader<Ga
 		};
 		var decal = go.AddComponent<Decal>();
 		decal.Decals = [definition];
+		decal.Rotation = 0; // it's random otherwise
 		decal.Size = new( size.z, size.y );
 		decal.Depth = size.x;
 		decal.SortLayer = (uint)Math.Max( component.Get( "SortOrder", 0 ), 0 );

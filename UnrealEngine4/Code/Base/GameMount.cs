@@ -148,6 +148,15 @@ public abstract class GameMount : BaseGameMount
 	/// <summary>Whether a blueprint only shows up at certain moments of the game, though nothing in its level says so.</summary>
 	internal virtual bool IsHidden( string blueprint ) => false;
 
+	/// <summary>
+	/// What the leaf of a door does. Nothing here can open doors, so they're open from the start: they either swing on their hinges or
+	/// are gone, when they'd slide into a wall.
+	/// </summary>
+	internal enum DoorLeaf { None, Swings, Slides }
+
+	/// <summary>Whether a mesh of a blueprint is the leaf of a door that players should get through.</summary>
+	internal virtual DoorLeaf DoorLeafOf( string blueprint, string mesh ) => DoorLeaf.None;
+
 	/// <summary>Whether objects of a class are in places where players can stand, for levels without a start.</summary>
 	internal virtual bool IsStandInStart( string type ) => false;
 

@@ -41,6 +41,20 @@ public sealed class EquipmentView : BaseWeaponModel
 		hasHands = graph.IsValid();
 		if ( hasHands ) Renderer.Animation.Graph = graph;
 		if ( Hands.IsValid() ) Hands.Enabled = hasHands;
+		Hold();
+	}
+
+	/// <summary>
+	/// Attaches the item to the bone's own object. Where bones are in the world is only known from before the view moved along with the
+	/// player, so anything placed there stays behind while walking.
+	/// </summary>
+	void Hold()
+	{
+		if ( !Held.IsValid() ) return;
+		if ( hasHands ) Renderer.CreateBoneObjects = true;
+		var bone = hasHands ? Renderer.GetBoneObject( GripBone ) : null;
+		Held.SetParent( bone.IsValid() ? bone : Renderer.GameObject, false );
+		Held.LocalTransform = bone.IsValid() ? Grip : new Transform( handless, Grip.Rotation );
 	}
 
 	public override void OnAttack( Vector3? hit, Vector3? start )
@@ -59,12 +73,5 @@ public sealed class EquipmentView : BaseWeaponModel
 		stride += Speed * StrideRate * Time.Delta;
 		float kick = sinceUse < KickLength ? MathF.Sin( MathF.PI * MathF.Sqrt( sinceUse / KickLength ) ) * Kick : 0;
 		Renderer.LocalPosition = origin + new Vector3( -kick, MathF.Sin( stride ) * Sway * pace, -MathF.Abs( MathF.Cos( stride ) ) * Sway * pace );
-	}
-
-	protected override void OnPreRender()
-	{
-		if ( !Renderer.IsValid() || !Held.IsValid() ) return;
-		if ( hasHands && Renderer.TryGetBoneTransform( GripBone, out var bone ) ) Held.WorldTransform = bone.WithScale( 1 ).ToWorld( Grip );
-		else Held.WorldTransform = Renderer.WorldTransform.ToWorld( new Transform( handless, Grip.Rotation ) );
 	}
 }

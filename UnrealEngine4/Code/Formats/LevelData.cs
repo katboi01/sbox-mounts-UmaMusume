@@ -81,7 +81,19 @@ internal sealed class LevelData
 		return places[component.Export] = local;
 	}
 
-	Component Parent( Component component )
+	/// <summary>Turns the leaf of a door around its hinge until it's out of the way. This has to come before anything else is placed.</summary>
+	/// <param name="center">The middle of the leaf.</param>
+	public void Open( Component leaf, Vector3 center )
+	{
+		var place = Place( leaf );
+		// Some blueprints have an object for the hinge. Other leaves start at theirs.
+		var hinge = Parent( leaf ) is { } parent && Package.Exports[parent.Export].Name.StartsWith( "Rotator" ) ? Place( parent ) : place;
+		float side = (hinge.Rotation.Inverse * (center - hinge.Position)).y;
+		var turn = Rotation.FromAxis( hinge.Rotation.Up, side > 0 ? -90 : 90 );
+		places[leaf.Export] = new( hinge.Position + turn * (place.Position - hinge.Position), turn * place.Rotation, place.Scale );
+	}
+
+	public Component Parent( Component component )
 	{
 		var reference = component.Properties.Reference( "AttachParent" );
 		if ( reference.IsNull ) return null;

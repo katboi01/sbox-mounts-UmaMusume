@@ -12,6 +12,8 @@ internal sealed class TextureLoader( string package, int export ) : ResourceLoad
 		if ( ready is null ) ready = Read();
 	}
 
+	public bool IsReady => ready is not null;
+
 	/// <summary>Forgets the pixels if they weren't used, as when the texture was loaded before.</summary>
 	public void Discard() => ready = null;
 

@@ -37,6 +37,16 @@ internal sealed class MaterialLook
 	public float Desaturation { get; private set; }
 	public Vector2 Tiling { get; private set; } = Vector2.One;
 
+	/// <summary>Columns and rows of a sheet with the pictures of an animation.</summary>
+	public Vector2 Cells { get; private set; } = Vector2.One;
+
+	/// <summary>How much of the sheet plays each second. It plays backwards below zero.</summary>
+	public float SheetsPerSecond { get; private set; }
+
+	/// <summary>The part of each picture that's shown. Pictures are often square, unlike the screens they're on.</summary>
+	public Vector2 CellScale { get; private set; } = Vector2.One;
+	public Vector2 CellOffset { get; private set; }
+
 	/// <summary>Textures that weren't used, for finding out what's missing.</summary>
 	public List<MaterialData.TextureSample> Unknown { get; } = [];
 
@@ -73,6 +83,8 @@ internal sealed class MaterialLook
 			Color = Unknown[0].Texture;
 			Unknown.RemoveAt( 0 );
 		}
+		// The other textures of screens are for flickering.
+		if ( data.Scalars.ContainsKey( MaterialData.SheetSize ) && data.Textures.Find( t => t.Name == "Sprite" ).Texture is { IsNull: false } sheet ) Color = sheet;
 		// What's left from the parent of a material that doesn't glow: a white square, or the colors of another object.
 		if ( !Emission.IsNull && Emission != Color && (Has( Emission.Name, "basetexture" ) || RoleOf( Emission.Name ) == Role.Color) ) Emission = default;
 		// Unlit materials only have a color for what they emit.
@@ -133,9 +145,17 @@ internal sealed class MaterialLook
 		if ( data.Blend == BlendMode.Translucent && Has( data.Name, "eye_occlusion", "eyeblend" ) ) OpacityScale = 0;
 
 		if ( Scalar( "tiling", "tile", "uv tiling", "uvtile", "uv_tiling", "texture tiling", "scale cloth texture" ) is { } tiling and > 0 ) Tiling = tiling;
-		// Sheets with several pictures. The first one stands for all of them.
-		else if ( Scalar( "rowsandcolumns" ) is { } cells and >= 1 ) Tiling = 1 / cells;
-		else if ( Scalar( "columns_count" ) is { } columns and >= 1 && Scalar( "rows_count" ) is { } rows and >= 1 ) Tiling = new( 1 / columns, 1 / rows );
+		else if ( Scalar( "rowsandcolumns" ) is { } cells and >= 1 ) (Cells, SheetsPerSecond) = (cells, Scalar( "speed" ) ?? 0);
+		else if ( Scalar( "columns_count" ) is { } columns and >= 1 && Scalar( "rows_count" ) is { } rows and >= 1 )
+			(Cells, SheetsPerSecond) = (new( columns, rows ), Scalar( "phase_speed" ) ?? 0);
+		else if ( Scalar( MaterialData.SheetSize ) is { } size and >= 1 )
+		{
+			(Cells, SheetsPerSecond) = (size, Scalar( "speed" ) ?? 0);
+			if ( Scalar( "zoom" ) is { } zoom and > 0 ) CellScale = 1 / zoom;
+			CellOffset = new( Scalar( "x_uv" ) ?? 0, Scalar( "y_uv" ) ?? 0 );
+			// These are all screens, which have light of their own and hardly reflect any.
+			(Emission, EmissionTint, Tint) = (Color, global::Color.White * (Scalar( "brightness" ) ?? 1), global::Color.Black);
+		}
 	}
 
 	float? Scalar( params string[] names )
@@ -197,7 +217,7 @@ internal sealed class MaterialLook
 	/// <summary>Names for textures with several values, and the channels of roughness, metalness and occlusion.</summary>
 	static readonly (string Name, (int, int, int) Channels)[] Packings =
 	[
-		("occlusionroughnessmetallic", (1, 2, 0)), ("aoroughmetal", (1, 2, 0)), ("occroughmetal", (1, 2, 0)), ("ocroughm", (1, 2, 0)), ("ocrughm", (1, 2, 0)),
+		("occlusionroughnessmetallic", (1, 2, 0)), ("aoroughmetal", (1, 2, 0)), ("aoroughnessmetal", (1, 2, 0)), ("occroughmetal", (1, 2, 0)), ("ocroughm", (1, 2, 0)), ("ocrughm", (1, 2, 0)),
 		("orm", (1, 2, 0)), ("arm", (1, 2, 0)), ("metallicroughnessao", (1, 0, 2)), ("mrao", (1, 0, 2)), ("mra", (1, 0, 2)), ("rma", (0, 1, 2)), ("ram", (0, 2, 1)),
 		("roughnessmetallicao", (0, 1, 2)), ("roughmetalao", (0, 1, 2)), ("srmh", (1, 2, -1)), ("metallicroughness", (1, 0, -1)), ("packed", (1, 2, 0)), ("mro", (1, 0, 2))
 	];
@@ -205,7 +225,8 @@ internal sealed class MaterialLook
 	static (int, int, int)? PackingOf( string name )
 	{
 		var words = Simplify( name );
-		var joined = words.Replace( "_", "" );
+		// Some say which channel has what, as in AO (R) Roughness (G) Metallic (B).
+		var joined = words.Replace( "_", "" ).Replace( "(r)", "" ).Replace( "(g)", "" ).Replace( "(b)", "" ).Replace( "(a)", "" );
 		foreach ( var (known, channels) in Packings )
 		{
 			// Short names have to be words by themselves, as they're in names like storm too.
