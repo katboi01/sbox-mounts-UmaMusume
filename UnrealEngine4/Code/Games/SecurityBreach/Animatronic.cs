@@ -6,6 +6,12 @@ internal sealed record Animatronic( string Name, string Title, string Model, str
 {
 	public string Stun { get; init; }
 
+	/// <summary>What it attacks with, where that isn't how the jumpscare looks to its victim.</summary>
+	public string Lunge { get; init; } = Jumpscare ?? Run;
+
+	/// <summary>What it plays as an NPC.</summary>
+	public string[] Clips => [Idle, Walk, Run, Stun, Lunge];
+
 	/// <summary>The character's name among the switches of footsteps.</summary>
 	public string Footsteps { get; init; }
 	public string JumpscareSound { get; init; } = "Play_Freddy_Jumpscare";
@@ -57,8 +63,8 @@ internal sealed record Animatronic( string Name, string Title, string Model, str
 		// He rolls, so he looks the same while he moves.
 		new( "staffbot", "S.T.A.F.F. Bot", "Staffbot/RIG_Staffbot", "StaffBot_Idle_keepAlive", null, 80, null, 200, "StaffBot_NM_Jumpscare" )
 			{ Stun = "Staffbot_Stun_Idle", JumpscareSound = "Play_sfx_staffbot_grab_jumpscare", Health = 150, Damage = 20 },
-		new( "dj_music_man", "DJ Music Man", "DJ_MusicMan/RIG_DJ_Music_Man", "DJMM_Idle_Hallway", "DJMM_Walk", 200, "DJMM_Walk", 200, "DJMM_Jumpscare" )
-			{ Footsteps = "DJMusicMan", JumpscareSound = "Play_sfx_jumpscare_DJMM", Health = 3000, Damage = 80, Radius = 60, Reach = 170 },
+		new( "dj_music_man", "DJ Music Man", "DJ_MusicMan/RIG_DJ_Music_Man", "DJMM_Idle_Hallway_InPlace", "DJMM_Walk_InPlace", 200, "DJMM_Walk_InPlace", 200, "DJMM_Jumpscare" )
+			{ Lunge = "DJMM_Jumpscare_InPlace", Footsteps = "DJMusicMan", JumpscareSound = "Play_sfx_jumpscare_DJMM", Health = 3000, Damage = 80, Radius = 60, Reach = 170 },
 		new( "lil_music_man", "Lil' Music Man", "Lil_DJ_Music_Man/RIG_Little_DJ_Music_Man", "LMM_Walk", "LMM_Walk", 60, "LMM_Walk", 60, "LMM_Jumpscare" )
 			{ JumpscareSound = "Play_sfx_jumpscare_DJMM", Health = 100, Damage = 15, Reach = 50 }
 	];

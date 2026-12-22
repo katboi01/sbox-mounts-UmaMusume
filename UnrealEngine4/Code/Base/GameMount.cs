@@ -124,6 +124,9 @@ public abstract class GameMount : BaseGameMount
 	/// <summary>Whether an animation goes along with a model on the same skeleton. Several characters can share one.</summary>
 	internal virtual bool IsAnimationOf( string model, string animation ) => true;
 
+	/// <summary>Whether characters play an animation wherever they are, though it's made for one place in a level. Models also have it in place then.</summary>
+	internal virtual bool IsPlayedAnywhere( string animation ) => false;
+
 	/// <summary>The names that bones have here. They're those of the citizen where a game's characters are built alike.</summary>
 	internal virtual string[] BoneNames( string[] bones ) => bones;
 

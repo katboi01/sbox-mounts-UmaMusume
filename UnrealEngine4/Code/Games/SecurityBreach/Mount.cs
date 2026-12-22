@@ -95,6 +95,9 @@ public sealed class Mount : GameMount
 		return areas.GetValueOrDefault( name ) ?? name.Replace( '_', ' ' );
 	}
 
+	internal override bool IsPlayedAnywhere( string animation ) =>
+		Animatronic.All.Any( a => a.Clips.Contains( SkeletalModelLoader.AnimationName( animation ) + SkeletalModelLoader.InPlace ) );
+
 	readonly Dictionary<uint, string> sounds = [];
 
 	/// <summary>The sounds of Wwise's events, which aren't assets of the engine.</summary>

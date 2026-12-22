@@ -13,6 +13,7 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 
 	/// <summary>Lunges are the first part of jumpscares, which hit right as they reach the camera.</summary>
 	const float StrikeTime = 0.35f, LungeLength = 0.9f, AttackInterval = 1.6f;
+	const float LongestFall = 4000;
 	const float WanderRadius = 600, FollowDistance = 110, MemoryTime = 6;
 
 	[Property] public string Character { get; set; }
@@ -76,8 +77,21 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 
 	protected override void OnStart()
 	{
+		if ( Networking.IsHost ) Land();
 		base.OnStart();
 		shownAction = ActionCount;
+	}
+
+	/// <summary>
+	/// NPCs are spawned with the lowest point of their model on the ground. The hands of some reach below it until they move, and they
+	/// would stay in the air. Large ones may also be moved over an edge to where there's room.
+	/// </summary>
+	void Land()
+	{
+		if ( !Renderer.IsValid() || Renderer.Model is not { } model || model.Bounds.Mins.z > -1 ) return;
+		var trace = Scene.Trace.Ray( WorldPosition + Vector3.Up, WorldPosition + Vector3.Down * LongestFall )
+			.IgnoreGameObjectHierarchy( GameObject ).WithoutTags( "trigger" ).Run();
+		if ( trace.Hit && !trace.StartedSolid ) WorldPosition = trace.EndPosition;
 	}
 
 	protected override void OnUpdate()
@@ -151,7 +165,7 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 		if ( sinceAttack < AttackInterval ) return;
 		sinceAttack = 0;
 		strikeTarget = target;
-		Play( Animatronic.Jumpscare ?? Animatronic.Run, LungeLength );
+		Play( Animatronic.Lunge, LungeLength );
 	}
 
 	/// <summary>Runs from the nearest animatronic that's up to something. Returns whether there is one.</summary>

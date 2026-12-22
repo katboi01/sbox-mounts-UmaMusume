@@ -13,6 +13,9 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	/// <summary>Ball joints can't bend further.</summary>
 	const float WidestSwing = 89;
 
+	/// <summary>Ends the names of animations that stay where the model is, though the game has them somewhere in a level.</summary>
+	public const string InPlace = "_InPlace";
+
 	/// <summary>Characters face along Y in Unreal, and along X here.</summary>
 	public static readonly Rotation Front = Rotation.FromYaw( 90 );
 
@@ -186,6 +189,9 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 
 		float rate = data.Frames > 1 && data.Length > 0 ? (data.Frames - 1) / data.Length : 30;
 		var animation = builder.AddAnimation( AnimationName( name ), rate ).WithLooping( true );
+		var still = Host.IsPlayedAnywhere( name ) ? builder.AddAnimation( AnimationName( name ) + InPlace, rate ).WithLooping( true ) : null;
+		Transform? place = null;
+		int body = still is null ? 0 : BodyOf( bones );
 		var world = new Matrix4x4[bones.Length];
 		var poses = new Transform[bones.Length];
 		var frame = new Transform[bones.Length];
@@ -208,7 +214,45 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 				frame[i] = parent < 0 ? poses[i] : poses[parent].ToLocal( poses[i] );
 			}
 			animation.AddFrame( frame );
+			if ( still is null ) continue;
+			place ??= PlaceOf( bones, body, poses );
+			for ( int i = 0; i < bones.Length; i++ )
+			{
+				// What the body hangs from stays, or it would swing around that when one animation blends into another.
+				poses[i] = IsPartOf( bones, i, body ) ? place.Value.ToWorld( poses[i] ) : bones[i].Pose;
+				frame[i] = bones[i].Parent < 0 ? poses[i] : poses[bones[i].Parent].ToLocal( poses[i] );
+			}
+			still.AddFrame( frame );
 		}
+	}
+
+	/// <summary>The last bone that nearly everything hangs from.</summary>
+	static int BodyOf( Bone[] bones )
+	{
+		var below = new int[bones.Length];
+		for ( int i = bones.Length - 1; i >= 0; i-- )
+		{
+			below[i]++;
+			if ( bones[i].Parent >= 0 ) below[bones[i].Parent] += below[i];
+		}
+		return Array.FindLastIndex( below, count => count > bones.Length / 2 );
+	}
+
+	/// <summary>Whether a bone is another one or hangs from it. Parents come before their children.</summary>
+	static bool IsPartOf( Bone[] bones, int bone, int other )
+	{
+		while ( bone > other ) bone = bones[bone].Parent;
+		return bone == other;
+	}
+
+	/// <summary>What brings a character back to where its model is, with its lowest part on the ground.</summary>
+	static Transform PlaceOf( Bone[] bones, int body, Transform[] poses )
+	{
+		float ground = Enumerable.Range( 0, bones.Length ).Where( i => IsPartOf( bones, i, body ) ).Min( i => poses[i].Position.z );
+		var turned = poses[body].Rotation * bones[body].Pose.Rotation.Inverse;
+		var back = Rotation.FromYaw( -2 * MathF.Atan2( turned.z, turned.w ).RadianToDegree() );
+		var from = poses[body].Position.WithZ( ground );
+		return new( bones[body].Pose.Position.WithZ( 0 ) - back * from, back );
 	}
 
 	/// <summary>
@@ -268,6 +312,8 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			parts.Add( (body, Bounds( shapes, size.Scale ), mass, 0, 0) );
 		}
 
+		var limits = new JointLimits( [.. bones.Select( b => new JointLimits.Bone( b.Source, b.Parent, b.Pose ) )] );
+		int BoneOf( string source ) => Array.FindIndex( bones, b => b.Source.Equals( source, StringComparison.OrdinalIgnoreCase ) );
 		var attached = new HashSet<int>();
 		foreach ( var reference in properties.Array<ObjectRef>( "ConstraintSetup" ) )
 		{
@@ -275,7 +321,11 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			var constraint = physics.Properties( reference.Export ).Struct( "DefaultInstance" );
 			if ( !bodies.TryGetValue( constraint.Get( "ConstraintBone1", "" ), out int child )
 				|| !bodies.TryGetValue( constraint.Get( "ConstraintBone2", "" ), out int parent ) || child == parent ) continue;
-			AddJoint( builder, constraint, child, parent );
+			int childBone = BoneOf( constraint.Get( "ConstraintBone1", "" ) ), parentBone = BoneOf( constraint.Get( "ConstraintBone2", "" ) );
+			var anchor = bones[childBone].Pose.PointToWorld( Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
+			if ( !limits.IsCharacter || !IsUntouched( constraint )
+				|| !limits.TryJoin( builder, child, parent, childBone, parentBone, anchor, b => bodies.ContainsKey( bones[b].Source ) ) )
+				AddJoint( builder, constraint, child, parent );
 			attached.Add( child );
 			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
 			Reach( child, Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
@@ -335,6 +385,15 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		var joint = builder.AddBallJoint( child, parent, childFrame, parentFrame )
 			.WithSwingLimit( Math.Min( Math.Max( swing1 ?? WidestSwing, swing2 ?? WidestSwing ), WidestSwing ) );
 		if ( twistLimit is { } limit ) joint.WithTwistLimit( -limit, limit );
+	}
+
+	/// <summary>Whether a joint has the limits that the engine gives to new ones.</summary>
+	static bool IsUntouched( PropertyBag constraint )
+	{
+		var profile = constraint.Struct( "ProfileInstance" );
+		var cone = profile.Struct( "ConeLimit" );
+		return Limit( cone, "Swing1Motion", "Swing1LimitDegrees" ) == 45 && Limit( cone, "Swing2Motion", "Swing2LimitDegrees" ) == 45
+			&& Limit( profile.Struct( "TwistLimit" ), "TwistMotion", "TwistLimitDegrees" ) == 45;
 	}
 
 	/// <summary>How far a joint turns in degrees, or null if there's no limit.</summary>
