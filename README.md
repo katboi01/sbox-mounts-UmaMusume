@@ -130,7 +130,7 @@ Games are ordered within each engine by the share of applicable features support
 
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Five Nights at Freddy's: Security Breach](https://store.steampowered.com/app/747660) | `fnafsb` | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ | ⚠️ |
+| [Five Nights at Freddy's: Security Breach](https://store.steampowered.com/app/747660) | `fnafsb` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⚠️ |
 | [Five Nights at Freddy's: Help Wanted](https://store.steampowered.com/app/732690) | `fnafvr` | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ⚠️ |
 | [Five Nights at Freddy's: Help Wanted 2](https://store.steampowered.com/app/2287520) | `fnafvr2` | ✅ | ❌ | ❌ | ✅ | ✅ | ✅ | ⚠️ |
 

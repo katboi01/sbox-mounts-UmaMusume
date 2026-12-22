@@ -2,10 +2,10 @@ using System.Buffers.Binary;
 
 namespace UnrealEngine4.Formats;
 
-/// <summary>Sounds of Wwise, which come out as WAV files. Those that are compressed as Vorbis aren't supported.</summary>
+/// <summary>Sounds of Wwise, which come out as WAV files, or as Ogg files if they're compressed as Vorbis.</summary>
 internal static class WwiseSound
 {
-	const ushort Pcm = 0xFFFE, Adpcm = 0x8311;
+	const ushort Pcm = 0xFFFE, Adpcm = 0x8311, Vorbis = 0xFFFF;
 	const int FrameSize = 36, FrameSamples = 64;
 
 	/// <summary>How the scale of steps grows or shrinks, and the steps for each half of a nibble.</summary>
@@ -13,9 +13,11 @@ internal static class WwiseSound
 	static readonly int[] firstChange = [0, 0, 0, 0, 1, 1, 2, 2], change = [-1, 0, 0, 0, 1, 1, 2, 2];
 
 	public static bool IsKnown( ReadOnlySpan<byte> file ) =>
-		file.Length >= 22 && file.StartsWith( "RIFF"u8 ) && BinaryPrimitives.ReadUInt16LittleEndian( file[20..] ) is Pcm or Adpcm;
+		file.Length >= 22 && file.StartsWith( "RIFF"u8 ) && BinaryPrimitives.ReadUInt16LittleEndian( file[20..] ) is Pcm or Adpcm or Vorbis;
 
-	public static byte[] ToWav( byte[] file )
+	public static bool IsOgg( ReadOnlySpan<byte> file ) => file.StartsWith( "OggS"u8 );
+
+	public static byte[] Decode( byte[] file )
 	{
 		ReadOnlySpan<byte> format = default, data = default;
 		for ( int at = 12; at + 8 <= file.Length; )
@@ -32,6 +34,7 @@ internal static class WwiseSound
 		if ( channels is < 1 or > 8 ) throw new NotSupportedException( $"A sound has {channels} channels." );
 		return BinaryPrimitives.ReadUInt16LittleEndian( format ) switch
 		{
+			Vorbis => WwiseVorbis.ToOgg( format, data ),
 			Adpcm => Wav( DecodeAdpcm( data, channels ), channels, rate ),
 			Pcm when BinaryPrimitives.ReadUInt16LittleEndian( format[14..] ) == 16 => Wav( data.ToArray(), channels, rate ),
 			var other => throw new NotSupportedException( $"Sounds with format {other:x} aren't supported." )
