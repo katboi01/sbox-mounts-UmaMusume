@@ -11,7 +11,7 @@ internal sealed class JointLimits
 	/// <summary>A bone in the space of the model.</summary>
 	public readonly record struct Bone( string Name, int Parent, Transform Pose );
 
-	enum Part { None, Spine, Neck, Head, Jaw, Clavicle, Shoulder, Elbow, Wrist, Palm, Finger, Thumb, Hip, Knee, Ankle, Toe, Ear, Loose, Rigid }
+	enum Part { None, Spine, Neck, Head, Jaw, Clavicle, Shoulder, Elbow, Wrist, Palm, Finger, Thumb, Hip, Knee, Ankle, Toe, Eye, Ear, Loose, Rigid }
 
 	/// <summary>Limbs that are bent further than this show by themselves which way they bend.</summary>
 	const float ClearBend = 20;
@@ -33,6 +33,9 @@ internal sealed class JointLimits
 
 	/// <summary>Whether this is a character. Everything else keeps its limits.</summary>
 	public bool IsCharacter { get; }
+
+	/// <summary>Whether tools for poses move a bone, such as those of fingers. They leave bones with a body alone.</summary>
+	public bool IsPosed( int bone ) => IsCharacter && parts[bone] is Part.Finger or Part.Thumb or Part.Jaw or Part.Eye;
 
 	/// <summary>Joins two bodies, by the numbers of their bones. Returns false if nothing is known about the joint.</summary>
 	/// <param name="hasBody">Whether a bone has a body.</param>
@@ -66,7 +69,7 @@ internal sealed class JointLimits
 			case Part.Toe: Ball( along, along, 20, 5 ); break;
 			case Part.Ear: Ball( along, along, 12, 5 ); break;
 			case Part.Loose: Ball( along, along, 22, 10 ); break;
-			case Part.Rigid:
+			case Part.Rigid or Part.Eye:
 				var place = new Transform( anchor, Rotation.Identity );
 				builder.AddFixedJoint( childBody, parentBody, bones[child].Pose.ToLocal( place ), bones[parent].Pose.ToLocal( place ) );
 				break;
@@ -231,8 +234,9 @@ internal sealed class JointLimits
 			if ( word.StartsWith( "index" ) || word.StartsWith( "middle" ) || word.StartsWith( "ring" ) || word.StartsWith( "pinky" ) ) return Part.Finger;
 			if ( word is "shoulderpad" or "shouldershell" || word.Contains( "faceplate" ) || word.Contains( "faceshell" ) ) return Part.Rigid;
 		}
+		if ( word.StartsWith( "eye" ) || word.EndsWith( "lid" ) ) return Part.Eye;
 		// Fringes would keep rubbing against the head.
-		if ( word.StartsWith( "eye" ) || word.StartsWith( "fronthair" ) ) return Part.Rigid;
+		if ( word.StartsWith( "fronthair" ) ) return Part.Rigid;
 		if ( word is "ear" or "eara" or "earb" or "earc" or "bunnyeara" or "bunnyearb" ) return Part.Ear;
 		return word switch
 		{

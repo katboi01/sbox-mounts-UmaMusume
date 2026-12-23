@@ -8,10 +8,11 @@ internal sealed class AssetLibrary
 	readonly ConcurrentDictionary<string, Lazy<UnrealPackage>> packages = new( StringComparer.OrdinalIgnoreCase );
 	readonly ConcurrentDictionary<(UnrealPackage, int), PropertyBag> templates = new();
 
+	/// <param name="paks">The game and what was added to it.</param>
 	/// <param name="project">Folder of the game's own content, which it calls /Game.</param>
-	public AssetLibrary( PakFile pak, string project, EngineVersion version )
+	public AssetLibrary( IEnumerable<PakFile> paks, string project, EngineVersion version )
 	{
-		foreach ( var file in pak.Files )
+		foreach ( var (pak, file) in paks.SelectMany( pak => pak.Files.Select( file => (pak, file) ) ) )
 		{
 			if ( !file.EndsWith( ".uasset" ) && !file.EndsWith( ".umap" ) ) continue;
 			const string content = "/Content/";

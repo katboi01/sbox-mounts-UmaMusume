@@ -9,6 +9,8 @@ public sealed class Mount : GameMount
 	public override long? SteamAppId => 747660;
 	protected override string Project => "fnaf9";
 	protected override string PakPath => "fnaf9/Content/Paks/fnaf9-WindowsNoEditor.pak";
+	/// <summary>Ruin.</summary>
+	protected override string AddOnPath => "fnaf9/Content/Paks/Chowdafnaf9-WindowsNoEditor.pak";
 	protected override string Key => "85F7D4007015493ED0359C9007266038F8F7B1F96988F19A610103874CC95286";
 
 	const string Master = "MAP_SLM_";
@@ -60,13 +62,37 @@ public sealed class Mount : GameMount
 		["Shattered_Roxy"] = "Shattered_Roxy"
 	};
 
-	internal override string[] BoneNames( string[] bones ) => CharacterBones.Rename( bones );
+	/// <summary>The same for the characters of Ruin. They're the broken ones from before, with new animations that have their names.</summary>
+	static readonly Dictionary<string, string> ruined = new()
+	{
+		["DLC_Freddy"] = "Freddy",
+		["DLC_Chica"] = "ShatteredChica",
+		["DLC_Monty"] = "ShatteredMonty",
+		["DLC_Roxy"] = "Shattered_Roxy"
+	};
+
+	const string OldMoon = "/Game/Model_Assets/Chars/MoonMan/RIG_MoonMan";
+
+	/// <summary>Eclipse only has a few animations of his own. He's built like Sun and Moon.</summary>
+	internal override IEnumerable<ObjectRef> SkeletonsOf( string model, ObjectRef skeleton ) =>
+		model.EndsWith( "/SK_Moonman_DLC" ) && Library.Open( OldMoon ) is { } old && old.FindExport( "SkeletalMesh" ) is >= 0 and var mesh
+			? [skeleton, old.Properties( mesh ).Reference( "Skeleton" )] : [skeleton];
 
 	internal override bool IsAnimationOf( string model, string animation )
 	{
+		foreach ( var (character, folder) in ruined )
+			if ( model.Contains( $"/{character}/" ) )
+				return !animation.Contains( "/VO/" ) && (animation.StartsWith( $"/Game/Animations/{folder}/" ) || (animation.StartsWith( "/Chowda/" ) && AnimationOwner( animation ) == character[4..]));
 		foreach ( var (character, folder) in animators )
 			if ( model.Contains( character ) ) return animation.StartsWith( $"/Game/Animations/{folder}/" ) && !animation.Contains( "/VO/" );
 		return true;
+	}
+
+	/// <summary>The character that's named in an animation of Ruin.</summary>
+	static string AnimationOwner( string animation )
+	{
+		var name = SkeletalModelLoader.AnimationName( animation );
+		return ruined.Keys.Select( k => k[4..] ).FirstOrDefault( name.Contains ) ?? ruined.Keys.FirstOrDefault( animation.Contains )?[4..];
 	}
 
 	internal override bool HasSolidRooms => true;

@@ -49,22 +49,27 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		var data = SkeletalMeshData.Read( Host.Library.Open( package ), export );
 		Turn = SkeletonData.Facing( data.Bones ) is { y: < 0 } ? Front : Rotation.Identity;
 		var bones = ReadBones( data );
-		var names = Host.BoneNames( [.. bones.Select( b => b.Source )] );
+		var names = CharacterBones.Rename( [.. bones.Select( b => b.Source )], [.. bones.Select( b => b.Parent )] );
 		for ( int i = 0; i < bones.Length; i++ ) bones[i].Name = names[i];
 		var builder = Model.Builder.WithName( Path );
 		foreach ( var bone in bones ) builder.AddBone( bone.Name, bone.Pose.Position, bone.Pose.Rotation, bone.Parent < 0 ? null : bones[bone.Parent].Name );
 		if ( data.Lod is { } lod )
-			foreach ( var section in lod.Sections ) AddMesh( builder, data, lod, section );
+		{
+			var meshes = lod.Sections.Select( section => (Section: section, Vertices: SkinnedVertices( lod, section )) ).ToArray();
+			var face = new FaceShapes( [.. bones.Select( b => b.Source )], [.. bones.Select( b => b.Parent )], [.. bones.Select( b => b.Pose )], [.. meshes.Select( m => m.Vertices )] );
+			foreach ( var (section, vertices) in meshes ) AddMesh( builder, data, lod, section, vertices, face );
+		}
 		if ( Host.Library.Open( data.PhysicsAsset.Package ) is { } physics ) AddRagdoll( builder, bones, physics );
 		AddEyes( builder, bones );
 
-		if ( Host.Library.TryFind( data.Skeleton, out var skeletonPackage, out int skeleton ) )
+		foreach ( var reference in Host.SkeletonsOf( package, data.Skeleton ) )
 		{
+			if ( !Host.Library.TryFind( reference, out var skeletonPackage, out int skeleton ) ) continue;
 			var tree = SkeletonData.Read( skeletonPackage, skeleton );
 			var sources = SkeletonData.ReadSources( skeletonPackage, skeleton );
 			var modes = skeletonPackage.Properties( skeleton ).Array<PropertyBag>( "BoneTree" )
 				.Select( b => b.Get( "TranslationRetargetingMode", "Animation" ).Split( "::" )[^1] ).ToArray();
-			foreach ( var name in Host.AnimationsFor( data.Skeleton ).Where( name => Host.IsAnimationOf( package, name ) ) ) AddAnimation( builder, bones, tree, sources, modes, name );
+			foreach ( var name in Host.AnimationsFor( reference ).Where( name => Host.IsAnimationOf( package, name ) ) ) AddAnimation( builder, bones, tree, sources, modes, name );
 		}
 		return builder.Create();
 	}
@@ -123,13 +128,10 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		return side is null || tags.Length == 0 ? tags : [.. tags, side];
 	}
 
-	void AddMesh( ModelBuilder builder, SkeletalMeshData data, MeshLod lod, MeshSection section )
+	SkinnedVertex[] SkinnedVertices( MeshLod lod, MeshSection section )
 	{
-		var indices = Geometry.Indices( lod, section );
-		if ( indices.Length == 0 ) return;
 		var source = Geometry.Vertices( lod, section );
 		var vertices = new SkinnedVertex[source.Length];
-		var bounds = Geometry.Bounds( source, indices );
 		int count = lod.BonesPerVertex;
 		Span<(int Weight, byte Bone)> skin = stackalloc (int, byte)[count];
 		for ( int i = 0; i < vertices.Length; i++ )
@@ -154,9 +156,18 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 				BlendWeights = new( (byte)(255 - y - z - w), y, z, w )
 			};
 		}
-		var mesh = new Mesh( Host.LoadMaterial( data.Materials.ElementAtOrDefault( section.Material ) ) ) { Bounds = bounds.Rotate( Turn ) };
+		return vertices;
+	}
+
+	void AddMesh( ModelBuilder builder, SkeletalMeshData data, MeshLod lod, MeshSection section, SkinnedVertex[] vertices, FaceShapes face )
+	{
+		var indices = Geometry.Indices( lod, section );
+		if ( indices.Length == 0 ) return;
+		var bounds = BBox.FromPoints( indices.Select( i => vertices[i].Position ) );
+		var mesh = new Mesh( Host.LoadMaterial( data.Materials.ElementAtOrDefault( section.Material ) ) ) { Bounds = bounds };
 		mesh.CreateVertexBuffer( vertices.Length, vertices.AsSpan() );
 		mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
+		face.AddTo( mesh, vertices );
 		builder.AddMesh( mesh );
 	}
 
@@ -291,20 +302,28 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		HitboxSetBuilder hitboxes = null;
 		var order = new int[setups.Length];
 		Array.Fill( order, -1 );
+		var limits = new JointLimits( [.. bones.Select( b => new JointLimits.Bone( b.Source, b.Parent, b.Pose ) )] );
+		var posed = new List<(int Setup, int Bone, CollisionShapes Shapes, Transform Place)>();
 		for ( int i = 0; i < setups.Length; i++ )
 		{
 			var reference = setups[i];
 			if ( reference.Export < 0 ) continue;
 			var setup = physics.Properties( reference.Export );
-			var bone = Array.Find( bones, b => b.Source.Equals( setup.Get<string>( "BoneName" ), StringComparison.OrdinalIgnoreCase ) );
+			int index = BoneOf( setup.Get( "BoneName", "" ) );
 			var shapes = CollisionShapes.Read( setup );
-			if ( bone is null || shapes.IsEmpty || bodies.ContainsKey( bone.Source ) ) continue;
+			if ( index < 0 || shapes.IsEmpty || bodies.ContainsKey( bones[index].Source ) ) continue;
+			var bone = bones[index];
 			// Shapes are smaller or larger along with the bone.
 			Matrix4x4.Invert( bone.Offset, out var scaled );
 			scaled.TryDecompose( out var size );
 			float mass = Math.Max( Volume( shapes ) * size.Scale.x * size.Scale.y * size.Scale.z * Density, LightestLimb );
-			var body = builder.AddBody( mass, surface, bone.Name ).SetBindPose( bone.Pose ).SetDamping( 0.5f, 5 );
 			var place = new Transform( Vector3.Zero, Rotation.Identity, size.Scale );
+			if ( limits.IsPosed( index ) )
+			{
+				posed.Add( (i, index, shapes, place) );
+				continue;
+			}
+			var body = builder.AddBody( mass, surface, bone.Name ).SetBindPose( bone.Pose ).SetDamping( 0.5f, 5 );
 			Geometry.AddShapes( body, shapes, place );
 			hitboxes ??= builder.AddHitboxSet( "default" );
 			Geometry.AddHitboxes( hitboxes, bone.Name, HitboxTags( bone.Name ), shapes, place );
@@ -312,7 +331,20 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			parts.Add( (body, Bounds( shapes, size.Scale ), mass, 0, 0) );
 		}
 
-		var limits = new JointLimits( [.. bones.Select( b => new JointLimits.Bone( b.Source, b.Parent, b.Pose ) )] );
+		// Fingers, eyes and jaws keep still, so that they can be posed. Their shapes are part of the hand or the head.
+		var merged = new Dictionary<string, Bone>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (setup, bone, shapes, place) in posed )
+		{
+			int above = bones[bone].Parent;
+			while ( above >= 0 && (merged.ContainsKey( bones[above].Source ) || !bodies.ContainsKey( bones[above].Source )) ) above = bones[above].Parent;
+			if ( above < 0 ) continue;
+			int body = order[setup] = bodies[bones[bone].Source] = bodies[bones[above].Source];
+			merged[bones[bone].Source] = bones[above];
+			var moved = bones[above].Pose.ToLocal( bones[bone].Pose ).WithScale( place.Scale );
+			Geometry.AddShapes( parts[body].Body, shapes, moved );
+			Geometry.AddHitboxes( hitboxes, bones[above].Name, HitboxTags( bones[above].Name ), shapes, moved );
+		}
+
 		int BoneOf( string source ) => Array.FindIndex( bones, b => b.Source.Equals( source, StringComparison.OrdinalIgnoreCase ) );
 		var attached = new HashSet<int>();
 		foreach ( var reference in properties.Array<ObjectRef>( "ConstraintSetup" ) )
@@ -320,24 +352,25 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			if ( reference.Export < 0 ) continue;
 			var constraint = physics.Properties( reference.Export ).Struct( "DefaultInstance" );
 			if ( !bodies.TryGetValue( constraint.Get( "ConstraintBone1", "" ), out int child )
-				|| !bodies.TryGetValue( constraint.Get( "ConstraintBone2", "" ), out int parent ) || child == parent ) continue;
+				|| !bodies.TryGetValue( constraint.Get( "ConstraintBone2", "" ), out int parent ) || child == parent
+				|| merged.ContainsKey( constraint.Get( "ConstraintBone1", "" ) ) ) continue;
 			int childBone = BoneOf( constraint.Get( "ConstraintBone1", "" ) ), parentBone = BoneOf( constraint.Get( "ConstraintBone2", "" ) );
 			var anchor = bones[childBone].Pose.PointToWorld( Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
 			if ( !limits.IsCharacter || !IsUntouched( constraint )
-				|| !limits.TryJoin( builder, child, parent, childBone, parentBone, anchor, b => bodies.ContainsKey( bones[b].Source ) ) )
-				AddJoint( builder, constraint, child, parent );
+				|| !limits.TryJoin( builder, child, parent, childBone, HostOf( parentBone ), anchor, b => bodies.ContainsKey( bones[b].Source ) ) )
+				AddJoint( builder, constraint, child, parent, bones[HostOf( parentBone )].Pose.ToLocal( bones[parentBone].Pose ) );
 			attached.Add( child );
 			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
 			Reach( child, Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
-			Reach( parent, Space.Position( constraint.Get<Vector3>( "Pos2" ) ) );
+			Reach( parent, bones[HostOf( parentBone )].Pose.PointToLocal( bones[parentBone].Pose.PointToWorld( Space.Position( constraint.Get<Vector3>( "Pos2" ) ) ) ) );
 		}
 
 		// The game never lets go of some characters, and has left out what holds their feet. Those would stay behind.
 		foreach ( var bone in bones )
 		{
-			if ( !bodies.TryGetValue( bone.Source, out int child ) || attached.Contains( child ) ) continue;
+			if ( !bodies.TryGetValue( bone.Source, out int child ) || attached.Contains( child ) || merged.ContainsKey( bone.Source ) ) continue;
 			int above = bone.Parent;
-			while ( above >= 0 && !bodies.ContainsKey( bones[above].Source ) ) above = bones[above].Parent;
+			while ( above >= 0 && (merged.ContainsKey( bones[above].Source ) || !bodies.ContainsKey( bones[above].Source )) ) above = bones[above].Parent;
 			if ( above < 0 ) continue;
 			int parent = bodies[bones[above].Source];
 			var place = bones[above].Pose.ToLocal( bone.Pose );
@@ -356,6 +389,8 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			if ( ratio > 1 ) body.SetInertiaScale( ratio * ratio );
 		}
 
+		int HostOf( int bone ) => merged.TryGetValue( bones[bone].Source, out var host ) ? Array.IndexOf( bones, host ) : bone;
+
 		void Reach( int body, Vector3 joint ) => parts[body] = parts[body] with { Reach = Math.Max( parts[body].Reach, joint.Distance( parts[body].Bounds.Center ) ) };
 
 		// Eyes and jaws are inside of heads, so many parts aren't meant to push each other away.
@@ -364,18 +399,18 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			int first = reader.Int32(), second = reader.Int32();
 			bool collides = reader.Bool();
 			if ( collides || first < 0 || second < 0 || first >= order.Length || second >= order.Length ) continue;
-			if ( order[first] >= 0 && order[second] >= 0 && first != second ) builder.AddCollisionExclusion( order[first], order[second] );
+			if ( order[first] >= 0 && order[second] >= 0 && order[first] != order[second] ) builder.AddCollisionExclusion( order[first], order[second] );
 		}
 	}
 
-	static void AddJoint( ModelBuilder builder, PropertyBag constraint, int child, int parent )
+	static void AddJoint( ModelBuilder builder, PropertyBag constraint, int child, int parent, Transform parentPlace )
 	{
 		var profile = constraint.Struct( "ProfileInstance" );
 		var cone = profile.Struct( "ConeLimit" );
 		var twist = profile.Struct( "TwistLimit" );
 		float? twistLimit = Limit( twist, "TwistMotion", "TwistLimitDegrees" );
 		float? swing1 = Limit( cone, "Swing1Motion", "Swing1LimitDegrees" ), swing2 = Limit( cone, "Swing2Motion", "Swing2LimitDegrees" );
-		Transform childFrame = Frame( constraint, "Pos1", "PriAxis1", "SecAxis1" ), parentFrame = Frame( constraint, "Pos2", "PriAxis2", "SecAxis2" );
+		Transform childFrame = Frame( constraint, "Pos1", "PriAxis1", "SecAxis1" ), parentFrame = parentPlace.ToWorld( Frame( constraint, "Pos2", "PriAxis2", "SecAxis2" ) );
 		if ( twistLimit == 0 && swing1 == 0 && swing2 == 0 )
 		{
 			builder.AddFixedJoint( child, parent, childFrame, parentFrame );

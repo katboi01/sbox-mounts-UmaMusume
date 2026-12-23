@@ -10,12 +10,15 @@ public abstract class GameMount : BaseGameMount
 	protected abstract string Project { get; }
 	protected abstract string PakPath { get; }
 
+	/// <summary>Another pak with the same key, which only owners of an add-on have.</summary>
+	protected virtual string AddOnPath => null;
+
 	/// <summary>Key of the pak in hexadecimal digits, or null if it isn't encrypted.</summary>
 	protected virtual string Key => null;
 	internal virtual EngineVersion Version => EngineVersion.V4_27;
 
 	BaseFileSystem files;
-	PakFile pak;
+	readonly List<PakFile> paks = [];
 	readonly Dictionary<string, ResourceLoader> resources = new( StringComparer.OrdinalIgnoreCase );
 	readonly List<string> animations = [];
 	readonly List<string> soundEvents = [];
@@ -30,8 +33,8 @@ public abstract class GameMount : BaseGameMount
 
 	protected override void Shutdown()
 	{
-		pak?.Dispose();
-		pak = null;
+		foreach ( var pak in paks ) pak.Dispose();
+		paks.Clear();
 		Library = null;
 		animationsBySkeleton = null;
 		resources.Clear();
@@ -41,8 +44,9 @@ public abstract class GameMount : BaseGameMount
 
 	protected override Task Mount( MountContext context )
 	{
-		pak = new( files.OpenRead( PakPath ), Key );
-		Library = new( pak, Project, Version );
+		paks.Add( new( files.OpenRead( PakPath ), Key ) );
+		if ( AddOnPath is not null && files.FileExists( AddOnPath ) ) AddAddOn();
+		Library = new( paks, Project, Version );
 		var found = new ConcurrentBag<(string Name, string Class, int Export)>();
 		Sandbox.Utility.Parallel.ForEach( Library.Names, name =>
 		{
@@ -98,9 +102,22 @@ public abstract class GameMount : BaseGameMount
 		animationsBySkeleton = new( () => animations
 			.Select( name => (Name: name, Skeleton: AnimationProperties( name ).Reference( "Skeleton" ).Package) )
 			.Where( x => x.Skeleton is not null ).ToLookup( x => x.Skeleton, x => x.Name, StringComparer.OrdinalIgnoreCase ) );
-		AddExtras( context, pak, soundEvents );
+		AddExtras( context, paks[0], soundEvents );
 		IsMounted = true;
 		return Task.CompletedTask;
+	}
+
+	/// <summary>The game works without it, such as while it's still being downloaded.</summary>
+	void AddAddOn()
+	{
+		try
+		{
+			paks.Add( new( files.OpenRead( AddOnPath ), Key ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"{Ident}: {AddOnPath} can't be read. {e.Message}" );
+		}
 	}
 
 	static bool IsAsset( string type ) => type is "Texture2D" or "TextureCube" or "Material" or "MaterialInstanceConstant" or "StaticMesh" or "SkeletalMesh"
@@ -121,14 +138,14 @@ public abstract class GameMount : BaseGameMount
 	/// <summary>The names of the packages with animations for a skeleton.</summary>
 	internal IEnumerable<string> AnimationsFor( ObjectRef skeleton ) => skeleton.IsNull ? [] : animationsBySkeleton.Value[skeleton.Package].Order();
 
+	/// <summary>The skeletons whose animations a model has. Some are copies of others, and what was made for one fits the other.</summary>
+	internal virtual IEnumerable<ObjectRef> SkeletonsOf( string model, ObjectRef skeleton ) => [skeleton];
+
 	/// <summary>Whether an animation goes along with a model on the same skeleton. Several characters can share one.</summary>
 	internal virtual bool IsAnimationOf( string model, string animation ) => true;
 
 	/// <summary>Whether characters play an animation wherever they are, though it's made for one place in a level. Models also have it in place then.</summary>
 	internal virtual bool IsPlayedAnywhere( string animation ) => false;
-
-	/// <summary>The names that bones have here. They're those of the citizen where a game's characters are built alike.</summary>
-	internal virtual string[] BoneNames( string[] bones ) => bones;
 
 	internal string PathOf( ObjectRef asset ) => asset.IsNull ? null : resources.GetValueOrDefault( asset.Package )?.Path;
 	internal ResourceLoader LoaderFor( ObjectRef asset ) => asset.IsNull ? null : resources.GetValueOrDefault( asset.Package );
