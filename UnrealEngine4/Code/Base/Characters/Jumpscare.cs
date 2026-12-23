@@ -1,13 +1,14 @@
-namespace UnrealEngine4.SecurityBreach;
+namespace UnrealEngine4;
 
 /// <summary>
 /// What a player sees as an animatronic gets them. The game's animations move the camera along with the character. It's a camera of its own,
 /// since players that died already have one that looks at their body. Only the victim's machine has this.
 /// </summary>
-[Title( "Jumpscare" ), Category( "Security Breach" )]
+[Title( "Jumpscare" ), Category( "Five Nights at Freddy's" )]
 public sealed class Jumpscare : Component
 {
 	const float Length = 2, FadeTime = 0.15f, LungeTime = 0.5f;
+	const float NearestFace = 18, UsualDistance = 30, OtherDistance = 42, FarthestFace = 48, EyesToDistance = 5.4f;
 	const float LightInner = 15.2f, LightOuter = 32;
 
 	/// <summary>How far the light is behind the camera.</summary>
@@ -21,7 +22,12 @@ public sealed class Jumpscare : Component
 	CameraComponent camera;
 	SpotLight light;
 	Animatronic animatronic;
+
+	/// <summary>The middle of the face, in the space of its bone.</summary>
 	Vector3 eyes;
+
+	/// <summary>How far the camera is from it in the end.</summary>
+	float nearest;
 	SoundHandle sound;
 	TimeSince start = 0;
 
@@ -40,7 +46,7 @@ public sealed class Jumpscare : Component
 		scare.renderer = body.AddComponent<SkinnedModelRenderer>();
 		scare.renderer.Model = model;
 		scare.renderer.UseAnimGraph = false;
-		scare.eyes = Animatronic.Eyes( model );
+		(scare.eyes, scare.nearest) = FaceOf( model, animatronic.Face );
 
 		var view = new GameObject( root, true, "camera" );
 		scare.camera = view.AddComponent<CameraComponent>();
@@ -72,7 +78,7 @@ public sealed class Jumpscare : Component
 		}
 		if ( renderer.SceneModel is null ) return;
 		var sequence = renderer.Sequence;
-		string clip = animatronic.Jumpscare ?? animatronic.Run;
+		string clip = animatronic.Jumpscare ?? animatronic.Run ?? animatronic.Lunge;
 		if ( sequence.Name != clip )
 		{
 			sequence.Name = clip;
@@ -96,14 +102,13 @@ public sealed class Jumpscare : Component
 	{
 		if ( !renderer.IsValid() || !camera.IsValid() ) return;
 		Transform view;
-		if ( animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) ) view = bone.WithRotation( bone.Rotation * Turn( Animatronic.Camera ) );
+		if ( animatronic.Face is null && animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) ) view = bone.WithRotation( bone.Rotation * Turn( Animatronic.Camera ) );
 		else
 		{
-			// Without a clip for this, he runs into the camera.
-			float distance = MathX.Lerp( 110, 26, Math.Clamp( start / LungeTime, 0, 1 ) );
+			// They jump right at the camera, which stays in front of where the face is now.
+			float distance = MathX.Lerp( 110, nearest, Math.Clamp( start / LungeTime, 0, 1 ) );
 			var body = renderer.WorldTransform;
-			// He's bent forward as he runs, so it's where his head is now that counts.
-			var face = renderer.TryGetBoneTransform( "head", out var head ) ? head.Position : body.PointToWorld( eyes );
+			var face = renderer.TryGetBoneTransform( animatronic.Face ?? "head", out var head ) ? head.PointToWorld( eyes ) : body.PointToWorld( eyes );
 			var forward = body.Rotation.Forward;
 			view = new( face + forward * distance, Rotation.LookAt( -forward ) );
 		}
@@ -111,6 +116,16 @@ public sealed class Jumpscare : Component
 		float time = Time.Now * 2 * MathF.PI / 0.15f;
 		view.Rotation *= Rotation.From( MathF.Sin( time ) * 0.5f, MathF.Sin( time * 0.7f + 1 ) * 0.5f, MathF.Sin( time * 1.3f + 2 ) * 0.7f );
 		camera.WorldTransform = view.WithScale( 1 );
+	}
+
+	static (Vector3 Middle, float Distance) FaceOf( Model model, string face )
+	{
+		if ( model.Bones.GetBone( face ?? "head" ) is not { } bone ) return (Animatronic.Eyes( model ), UsualDistance);
+		if ( bone.Name != "head" ) return (Vector3.Zero, OtherDistance);
+		float distance = model.Bones.GetBone( "eye_L" ) is { } left && model.Bones.GetBone( "eye_R" ) is { } right
+			? Math.Clamp( left.LocalTransform.Position.Distance( right.LocalTransform.Position ) * EyesToDistance, NearestFace, FarthestFace ) : UsualDistance;
+		// A little below the eyes, so that the mouth is seen too.
+		return (bone.LocalTransform.PointToLocal( Animatronic.Eyes( model ) + Vector3.Down * distance * 0.1f ), distance);
 	}
 
 	/// <summary>The bone that the game's animations move the camera with.</summary>

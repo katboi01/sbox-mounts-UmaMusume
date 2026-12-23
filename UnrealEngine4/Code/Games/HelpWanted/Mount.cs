@@ -2,7 +2,7 @@ using UnrealEngine4.Formats;
 
 namespace UnrealEngine4.HelpWanted;
 
-public sealed class Mount : GameMount
+public sealed partial class Mount : GameMount
 {
 	public override string Ident => "fnafvr";
 	public override string Title => "Five Nights at Freddy's: Help Wanted";

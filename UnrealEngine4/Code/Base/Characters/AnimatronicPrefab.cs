@@ -1,15 +1,15 @@
 using Sandbox.Npcs.Layers;
 
-namespace UnrealEngine4.SecurityBreach;
+namespace UnrealEngine4;
 
 /// <summary>An animatronic as an NPC, laid out like the sandbox's own.</summary>
-internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy ) : ResourceLoader<Mount>
+internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy ) : ResourceLoader<GameMount>
 {
 	PrefabFile prefab;
 
 	protected override object Load()
 	{
-		if ( Host.PathOf( $"/Game/Model_Assets/Chars/{animatronic.Model}" ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return null;
+		if ( Host.PathOf( animatronic.Model ) is not { } path || Model.Load( path ) is not { IsError: false } model ) return null;
 		float height = Math.Max( model.Bounds.Maxs.z, 24 );
 		string title = isEnemy ? $"{animatronic.Title} (Enemy)" : animatronic.Title;
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title ).WithMetadata( "Description",
@@ -23,7 +23,7 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 			var agent = root.AddComponent<NavMeshAgent>();
 			agent.Height = height;
 			agent.Radius = animatronic.Radius;
-			agent.MaxSpeed = animatronic.RunPace;
+			agent.MaxSpeed = animatronic.RunSpeed;
 			agent.Acceleration = 600;
 			agent.Separation = 0.25f;
 			agent.UpdatePosition = true;
@@ -42,9 +42,8 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 			npc.DisplayName = animatronic.Title;
 			npc.Health = npc.MaxHealth = animatronic.Health;
 			npc.EyeHeight = Animatronic.Eyes( model ).z;
-			npc.Steps = animatronic.IsChild ? Host.SoundPaths( "Play_SFX_Footstep_Gregory_2D", "Walk", "Concrete" )
-				: animatronic.Footsteps is null ? [] : Host.SoundPaths( "Play_SFX_Footstep_Animatronic", animatronic.Footsteps, "Walk", "Concrete" );
-			npc.StunSounds = Host.SoundPaths( "Play_sfx_bot_status_stunned_lp" );
+			npc.Steps = Host.StepSounds( animatronic );
+			npc.StunSounds = Host.StunSounds;
 			npc.ScareSounds = Host.SoundPaths( animatronic.JumpscareSound );
 			if ( animatronic.IsSuit )
 			{
@@ -61,7 +60,7 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 
 			var navigation = root.AddComponent<NavigationLayer>();
 			navigation.WalkSpeed = animatronic.WalkPace;
-			navigation.RunSpeed = animatronic.RunPace;
+			navigation.RunSpeed = animatronic.RunSpeed;
 			navigation.TurnSpeed = 6;
 
 			root.AddComponent<AnimationLayer>();

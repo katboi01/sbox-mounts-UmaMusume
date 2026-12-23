@@ -94,7 +94,7 @@ public abstract class GameMount : BaseGameMount
 				_ => (ResourceType.Scene, new MapLoader( name, MapTitle( name[(name.LastIndexOf( '/' ) + 1)..] ) ))
 			};
 			// What comes with the engine is mostly for its editor. Some objects use it.
-			if ( name.StartsWith( "/Engine/" ) || (levelParts.Contains( name ) && !IsMaster( name )) ) loader.Flags = ResourceFlags.DeveloperOnly;
+			if ( name.StartsWith( "/Engine/" ) || IsUnlisted( name ) || (levelParts.Contains( name ) && !IsMaster( name )) ) loader.Flags = ResourceFlags.DeveloperOnly;
 			context.Add( kind, name.StartsWith( "/Game/" ) ? name["/Game/".Length..] : name[1..], loader );
 			resources[name] = loader;
 		}
@@ -141,11 +141,40 @@ public abstract class GameMount : BaseGameMount
 	/// <summary>The skeletons whose animations a model has. Some are copies of others, and what was made for one fits the other.</summary>
 	internal virtual IEnumerable<ObjectRef> SkeletonsOf( string model, ObjectRef skeleton ) => [skeleton];
 
+	/// <summary>The package with the bodies of a model.</summary>
+	internal virtual string PhysicsOf( string model, string physics ) => physics;
+
 	/// <summary>Whether an animation goes along with a model on the same skeleton. Several characters can share one.</summary>
 	internal virtual bool IsAnimationOf( string model, string animation ) => true;
 
-	/// <summary>Whether characters play an animation wherever they are, though it's made for one place in a level. Models also have it in place then.</summary>
-	internal virtual bool IsPlayedAnywhere( string animation ) => false;
+	/// <summary>How characters play an animation wherever they are, though it's made for one place in a level. Models also have it like that then.</summary>
+	internal virtual Staging? StagingOf( string animation ) => null;
+
+	/// <summary>The packages of animations that a model has from characters with other skeletons.</summary>
+	internal virtual IEnumerable<string> BorrowedBy( string model ) => [];
+
+	/// <summary>The package of an animation. Some names exist more than once.</summary>
+	internal string AnimationNamed( string name ) => animations.Find( a => SkeletalModelLoader.AnimationName( a ) == name );
+
+	private protected void AddCharacters( MountContext context, IEnumerable<Animatronic> characters )
+	{
+		foreach ( var animatronic in characters )
+			foreach ( bool isEnemy in new[] { false, true } )
+			{
+				if ( isEnemy && animatronic.IsChild || PathOf( animatronic.Model ) is null ) continue;
+				var loader = new AnimatronicPrefab( animatronic, isEnemy );
+				context.Add( ResourceType.PrefabFile, $"npc/{animatronic.Name}{(isEnemy ? "_enemy" : "")}.prefab", loader );
+				loader.Tags.Add( "npc" );
+			}
+	}
+
+	/// <summary>The sounds that something in the game picks from.</summary>
+	internal virtual List<string> SoundPaths( string name, params string[] switches ) => name is not null && PathOf( name ) is { } path ? [path] : [];
+
+	internal virtual List<string> StepSounds( Animatronic animatronic ) => SoundPaths( animatronic.Footsteps );
+	internal virtual List<string> StunSounds => [];
+
+	internal ObjectRef SkeletonFor( string animation ) => AnimationProperties( animation ).Reference( "Skeleton" );
 
 	internal string PathOf( ObjectRef asset ) => asset.IsNull ? null : resources.GetValueOrDefault( asset.Package )?.Path;
 	internal ResourceLoader LoaderFor( ObjectRef asset ) => asset.IsNull ? null : resources.GetValueOrDefault( asset.Package );
@@ -161,6 +190,9 @@ public abstract class GameMount : BaseGameMount
 	/// the parts of parts would lead through the whole game.
 	/// </summary>
 	internal virtual bool IsMaster( string name ) => false;
+
+	/// <summary>Whether a level stays out of the list of maps, though it isn't a part of another.</summary>
+	internal virtual bool IsUnlisted( string name ) => false;
 
 	/// <summary>Whether a level that's loaded as a part of another takes the place of something else, so it stays out.</summary>
 	internal virtual bool IsAlternative( string name ) => false;

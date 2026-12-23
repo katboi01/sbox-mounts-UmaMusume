@@ -7,7 +7,7 @@ namespace UnrealEngine4;
 internal sealed class FaceShapes
 {
 	const float JawAngle = 24, JawSideAngle = 7;
-	const float SkinGap = 34, SkinBulge = 0.03f;
+	const float SkinGap = 37, SkinBulge = 0.045f;
 	const float SmallestGap = 4, WideAngle = 14, TiltAngle = 16;
 
 	/// <summary>Where lids meet, from the lower one to the upper one.</summary>
@@ -97,7 +97,7 @@ internal sealed class FaceShapes
 		if ( main < 0 ) return;
 		// Shells around the jaw are bones of their own at times, and go along with it.
 		var pivot = poses[main].Position;
-		int[] all = [.. Enumerable.Range( 0, names.Length ).Where( i => names[i].Side == "" && jaws.Contains( names[i].Name ) )];
+		int[] all = [.. Enumerable.Range( 0, names.Length ).Where( i => jaws.Contains( names[i].Name ) )];
 		Add( "jawOpen", all.Select( i => (i, new Motion( pivot, Turn( Rotation.FromPitch( JawAngle ) ), default )) ) );
 		Add( "jawLeft", all.Select( i => (i, new Motion( pivot, Turn( Rotation.FromYaw( JawSideAngle ) ), default )) ) );
 		Add( "jawRight", all.Select( i => (i, new Motion( pivot, Turn( Rotation.FromYaw( -JawSideAngle ) ), default )) ) );

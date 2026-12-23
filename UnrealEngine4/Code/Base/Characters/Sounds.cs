@@ -1,4 +1,4 @@
-namespace UnrealEngine4.SecurityBreach;
+namespace UnrealEngine4;
 
 internal static class Sounds
 {

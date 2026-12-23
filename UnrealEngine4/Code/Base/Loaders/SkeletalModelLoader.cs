@@ -59,7 +59,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			var face = new FaceShapes( [.. bones.Select( b => b.Source )], [.. bones.Select( b => b.Parent )], [.. bones.Select( b => b.Pose )], [.. meshes.Select( m => m.Vertices )] );
 			foreach ( var (section, vertices) in meshes ) AddMesh( builder, data, lod, section, vertices, face );
 		}
-		if ( Host.Library.Open( data.PhysicsAsset.Package ) is { } physics ) AddRagdoll( builder, bones, physics );
+		if ( Host.Library.Open( Host.PhysicsOf( package, data.PhysicsAsset.Package ) ) is { } physics ) AddRagdoll( builder, bones, physics );
 		AddEyes( builder, bones );
 
 		foreach ( var reference in Host.SkeletonsOf( package, data.Skeleton ) )
@@ -71,6 +71,9 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 				.Select( b => b.Get( "TranslationRetargetingMode", "Animation" ).Split( "::" )[^1] ).ToArray();
 			foreach ( var name in Host.AnimationsFor( reference ).Where( name => Host.IsAnimationOf( package, name ) ) ) AddAnimation( builder, bones, tree, sources, modes, name );
 		}
+		foreach ( var name in Host.BorrowedBy( package ) )
+			if ( Host.SkeletonFor( name ) is var other && other.Package != data.Skeleton.Package && Host.Library.TryFind( other, out var file, out int skeleton ) )
+				AddAnimation( builder, bones, SkeletonData.Read( file, skeleton ), null, null, name );
 		return builder.Create();
 	}
 
@@ -187,9 +190,11 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		// These only change another animation.
 		if ( data.IsAdditive || data.Frames == 0 ) return;
 
+		// Without any modes, the animation is someone else's.
+		var borrowed = modes is null ? new BorrowedMotion( tree, [.. bones.Select( b => b.Name )], [.. bones.Select( b => b.Parent )], [.. bones.Select( b => b.Shape )] ) : null;
 		var tracks = new (AnimationData.Track Track, Transform Source, string Mode)[bones.Length];
-		var source = data.Source is { } author ? sources.GetValueOrDefault( author ) : null;
-		foreach ( var track in data.Tracks )
+		var source = data.Source is { } author ? sources?.GetValueOrDefault( author ) : null;
+		foreach ( var track in borrowed is null ? data.Tracks : [] )
 		{
 			if ( track.Bone >= tree.Length ) continue; // the engine works these out while playing
 			int bone = Array.FindIndex( bones, b => b.Source.Equals( tree[track.Bone].Name, StringComparison.OrdinalIgnoreCase ) );
@@ -199,54 +204,77 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		}
 
 		float rate = data.Frames > 1 && data.Length > 0 ? (data.Frames - 1) / data.Length : 30;
-		var animation = builder.AddAnimation( AnimationName( name ), rate ).WithLooping( true );
-		var still = Host.IsPlayedAnywhere( name ) ? builder.AddAnimation( AnimationName( name ) + InPlace, rate ).WithLooping( true ) : null;
-		Transform? place = null;
-		int body = still is null ? 0 : BodyOf( bones );
+		var animation = borrowed is null ? builder.AddAnimation( AnimationName( name ), rate ).WithLooping( true ) : null;
+		var staging = Host.StagingOf( name );
+		var staged = staging is null ? null : builder.AddAnimation( AnimationName( name ) + InPlace, rate ).WithLooping( true );
+		int body = BodyOf( bones );
 		var world = new Matrix4x4[bones.Length];
-		var poses = new Transform[bones.Length];
 		var frame = new Transform[bones.Length];
+		Transform? place = null;
+		var end = staging is { Kind: StagingKind.Cycle } cycle ? Pose( cycle.First + cycle.Count ) : null;
+		Vector3? step = null;
 		for ( int f = 0; f < data.Frames; f++ )
 		{
+			var poses = Pose( f );
+			if ( animation is not null )
+			{
+				ToFrame( poses );
+				animation.AddFrame( frame );
+			}
+			if ( staging is not { } stage || (stage.Kind == StagingKind.Cycle && (f < stage.First || f > stage.First + stage.Count)) ) continue;
+			if ( stage.Kind == StagingKind.Cycle ) step ??= (end[body].Position - poses[body].Position).WithZ( 0 );
+			var start = place ??= step is { } way ? Along( way, bones[body], poses[body] ) : PlaceOf( bones, body, poses );
+			if ( step is { } walked ) start.Position -= start.Rotation * walked * (f - stage.First) / stage.Count;
+			else if ( stage.Kind == StagingKind.Grounded ) start = PlaceOf( bones, body, poses, start.Rotation );
+			// What the body hangs from stays, or it would swing around that when one animation blends into another.
+			for ( int i = 0; i < bones.Length; i++ ) poses[i] = IsPartOf( bones, i, body ) ? start.ToWorld( poses[i] ) : bones[i].Pose;
+			ToFrame( poses );
+			staged.AddFrame( frame );
+		}
+
+		Transform[] Pose( int f )
+		{
+			var poses = new Transform[bones.Length];
+			var other = borrowed?.At( data, f );
 			for ( int i = 0; i < bones.Length; i++ )
 			{
+				int parent = bones[i].Parent;
 				var local = bones[i].Local;
-				if ( tracks[i].Track is { } track )
+				if ( other is not null ) local = parent < 0 ? Turned( other[i] ) : other[i];
+				else if ( tracks[i].Track is { } track )
 				{
 					local = Space.Place( track.At( f, data.Frames, tree[track.Bone].Local ) );
 					local = Retarget( local, tracks[i].Source, bones[i].Shape, tracks[i].Mode );
-					if ( bones[i].Parent < 0 ) local = Turned( local );
+					if ( parent < 0 ) local = Turned( local );
 				}
-				int parent = bones[i].Parent;
 				world[i] = parent < 0 ? local.ToMatrix() : local.ToMatrix() * world[parent];
 				(bones[i].Offset * world[i]).TryDecompose( out poses[i] );
 				// Bones only have one scale. Parts that are scaled away stay just above nothing.
 				poses[i].Scale = Math.Max( (Math.Abs( poses[i].Scale.x ) + Math.Abs( poses[i].Scale.y ) + Math.Abs( poses[i].Scale.z )) / 3, 0.001f );
-				frame[i] = parent < 0 ? poses[i] : poses[parent].ToLocal( poses[i] );
 			}
-			animation.AddFrame( frame );
-			if ( still is null ) continue;
-			place ??= PlaceOf( bones, body, poses );
-			for ( int i = 0; i < bones.Length; i++ )
-			{
-				// What the body hangs from stays, or it would swing around that when one animation blends into another.
-				poses[i] = IsPartOf( bones, i, body ) ? place.Value.ToWorld( poses[i] ) : bones[i].Pose;
-				frame[i] = bones[i].Parent < 0 ? poses[i] : poses[bones[i].Parent].ToLocal( poses[i] );
-			}
-			still.AddFrame( frame );
+			return poses;
+		}
+
+		void ToFrame( Transform[] poses )
+		{
+			for ( int i = 0; i < bones.Length; i++ ) frame[i] = bones[i].Parent < 0 ? poses[i] : poses[bones[i].Parent].ToLocal( poses[i] );
 		}
 	}
 
-	/// <summary>The last bone that nearly everything hangs from.</summary>
+	/// <summary>The last bone that nearly everything hangs from, with the legs.</summary>
 	static int BodyOf( Bone[] bones )
 	{
+		int hips = Array.FindIndex( bones, b => CharacterBones.Split( b.Source ).Name == "hips" );
+		if ( hips >= 0 ) return hips;
 		var below = new int[bones.Length];
 		for ( int i = bones.Length - 1; i >= 0; i-- )
 		{
 			below[i]++;
 			if ( bones[i].Parent >= 0 ) below[bones[i].Parent] += below[i];
 		}
-		return Array.FindLastIndex( below, count => count > bones.Length / 2 );
+		int body = Array.FindLastIndex( below, count => count > bones.Length / 2 ), leg = Array.FindIndex( bones, b => b.Name == "leg_upper_L" );
+		while ( leg >= 0 && !IsPartOf( bones, leg, body ) && bones[body].Parent >= 0 ) body = bones[body].Parent;
+		return body;
 	}
 
 	/// <summary>Whether a bone is another one or hangs from it. Parents come before their children.</summary>
@@ -257,13 +285,20 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 	}
 
 	/// <summary>What brings a character back to where its model is, with its lowest part on the ground.</summary>
-	static Transform PlaceOf( Bone[] bones, int body, Transform[] poses )
+	static Transform PlaceOf( Bone[] bones, int body, Transform[] poses, Rotation? turn = null )
 	{
 		float ground = Enumerable.Range( 0, bones.Length ).Where( i => IsPartOf( bones, i, body ) ).Min( i => poses[i].Position.z );
 		var turned = poses[body].Rotation * bones[body].Pose.Rotation.Inverse;
-		var back = Rotation.FromYaw( -2 * MathF.Atan2( turned.z, turned.w ).RadianToDegree() );
+		var back = turn ?? Rotation.FromYaw( -2 * MathF.Atan2( turned.z, turned.w ).RadianToDegree() );
 		var from = poses[body].Position.WithZ( ground );
 		return new( bones[body].Pose.Position.WithZ( 0 ) - back * from, back );
+	}
+
+	/// <summary>The same for someone who walks, with the way they take ahead of them. They're on the ground already.</summary>
+	static Transform Along( Vector3 way, Bone body, Transform pose )
+	{
+		var back = Rotation.FromYaw( -MathF.Atan2( way.y, way.x ).RadianToDegree() );
+		return new( (body.Pose.Position - back * pose.Position).WithZ( 0 ), back );
 	}
 
 	/// <summary>

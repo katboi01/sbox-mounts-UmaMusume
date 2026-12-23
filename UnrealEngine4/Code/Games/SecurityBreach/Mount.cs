@@ -2,7 +2,7 @@ using UnrealEngine4.Formats;
 
 namespace UnrealEngine4.SecurityBreach;
 
-public sealed class Mount : GameMount
+public sealed partial class Mount : GameMount
 {
 	public override string Ident => "fnafsb";
 	public override string Title => "Five Nights at Freddy's: Security Breach";
@@ -115,14 +115,17 @@ public sealed class Mount : GameMount
 
 	internal override bool IsMaster( string name ) => name.Contains( '/' + Master, StringComparison.OrdinalIgnoreCase );
 
+	/// <summary>Ruin is made of hundreds of levels that its story puts together.</summary>
+	internal override bool IsUnlisted( string name ) => name.StartsWith( "/Chowda/Maps/" ) || name.StartsWith( "/Chowda/MiniGames/" ) || name.StartsWith( "/Game/Maps_DLC/" );
+
 	internal override string MapTitle( string name )
 	{
 		name = name.Replace( Master, "" ).Replace( "MAP_", "" );
 		return areas.GetValueOrDefault( name ) ?? name.Replace( '_', ' ' );
 	}
 
-	internal override bool IsPlayedAnywhere( string animation ) =>
-		Animatronic.All.Any( a => a.Clips.Contains( SkeletalModelLoader.AnimationName( animation ) + SkeletalModelLoader.InPlace ) );
+	internal override Staging? StagingOf( string animation ) =>
+		Characters.Any( a => a.Clips.Contains( SkeletalModelLoader.AnimationName( animation ) + SkeletalModelLoader.InPlace ) ) ? new( StagingKind.Moved ) : null;
 
 	readonly Dictionary<uint, string> sounds = [];
 
@@ -144,14 +147,7 @@ public sealed class Mount : GameMount
 			}
 		}
 
-		foreach ( var animatronic in Animatronic.All )
-			foreach ( bool isEnemy in new[] { false, true } )
-			{
-				if ( isEnemy && animatronic.IsChild ) continue;
-				var loader = new AnimatronicPrefab( animatronic, isEnemy );
-				context.Add( ResourceType.PrefabFile, $"npc/{animatronic.Name}{(isEnemy ? "_enemy" : "")}.prefab", loader );
-				loader.Tags.Add( "npc" );
-			}
+		AddCharacters( context, Characters );
 		foreach ( bool isCamera in new[] { false, true } )
 		{
 			var loader = new EquipmentPrefab( isCamera );
@@ -159,6 +155,12 @@ public sealed class Mount : GameMount
 			loader.Tags.Add( "weapon" );
 		}
 	}
+
+	internal override List<string> StepSounds( Animatronic animatronic ) =>
+		animatronic.IsChild ? SoundPaths( "Play_SFX_Footstep_Gregory_2D", "Walk", "Concrete" )
+			: animatronic.Footsteps is null ? [] : SoundPaths( "Play_SFX_Footstep_Animatronic", animatronic.Footsteps, "Walk", "Concrete" );
+
+	internal override List<string> StunSounds => SoundPaths( "Play_sfx_bot_status_stunned_lp" );
 
 	protected override void Shutdown()
 	{
@@ -168,6 +170,6 @@ public sealed class Mount : GameMount
 	}
 
 	/// <summary>The sounds that one layer of an event picks from. There are none if they can't be decoded.</summary>
-	internal List<string> SoundPaths( string name, params string[] switches ) =>
-		[.. (Banks.Layers( name, switches ).FirstOrDefault() ?? []).Select( id => sounds.GetValueOrDefault( id ) ).Where( path => path is not null )];
+	internal override List<string> SoundPaths( string name, params string[] switches ) =>
+		name is null ? [] : [.. (Banks.Layers( name, switches ).FirstOrDefault() ?? []).Select( id => sounds.GetValueOrDefault( id ) ).Where( path => path is not null )];
 }

@@ -1,12 +1,13 @@
 using Sandbox.Npcs;
+using UnrealEngine4.SecurityBreach;
 
-namespace UnrealEngine4.SecurityBreach;
+namespace UnrealEngine4;
 
 /// <summary>
 /// An animatronic that walks around until it sees an enemy, and lunges at those it catches. The host thinks for it. Everyone else sees its
 /// movement and the clips it plays.
 /// </summary>
-[Title( "Animatronic" ), Category( "Security Breach" )]
+[Title( "Animatronic" ), Category( "Five Nights at Freddy's" )]
 public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.IDamageable.IEvents
 {
 	internal const string ColliderName = "colliders";
@@ -137,11 +138,11 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 			sinceSeen = 0;
 			Chase( target );
 		}
-		else if ( sinceSeen < MemoryTime && WorldPosition.Distance( lastSeen ) > Animatronic.Reach ) Go( lastSeen, 20, Animatronic.RunPace );
+		else if ( sinceSeen < MemoryTime && WorldPosition.Distance( lastSeen ) > Animatronic.Reach ) Go( lastSeen, 20, Animatronic.RunSpeed );
 		else if ( Leader.IsValid() )
 		{
 			float distance = WorldPosition.Distance( Leader.WorldPosition );
-			if ( distance > FollowDistance ) Go( Leader.WorldPosition, FollowDistance * 0.8f, distance > 300 ? Animatronic.RunPace : Math.Max( Animatronic.WalkPace, 90 ), Leader );
+			if ( distance > FollowDistance ) Go( Leader.WorldPosition, FollowDistance * 0.8f, distance > 300 ? Animatronic.RunSpeed : Math.Max( Animatronic.WalkPace, 90 ), Leader );
 			else Movement?.Stop();
 		}
 		else if ( nextWander <= 0 )
@@ -157,7 +158,7 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 		bool isLevel = Math.Abs( target.WorldPosition.z - WorldPosition.z ) < 90;
 		if ( distance > Animatronic.Reach || !isLevel )
 		{
-			Go( target.WorldPosition, Animatronic.Reach * 0.7f, Animatronic.RunPace, target );
+			Go( target.WorldPosition, Animatronic.Reach * 0.7f, Animatronic.RunSpeed, target );
 			return;
 		}
 		Movement?.Stop();
@@ -183,7 +184,7 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 			var goal = WorldPosition + Rotation.FromYaw( yaw ) * away * FleeDistance;
 			if ( Scene.NavMesh.GetClosestPoint( goal, 120 ) is not { } point || point.Distance( WorldPosition ) < FleeDistance / 3 ) continue;
 			nextPath = 0.5f;
-			Movement?.MoveTo( point, 16, Animatronic.RunPace * 1.4f );
+			Movement?.MoveTo( point, 16, Animatronic.RunSpeed * 1.4f );
 			break;
 		}
 		return true;
@@ -304,10 +305,16 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 		float rate = 1;
 		bool isLoop = true;
 		if ( Action is not null ) (name, isLoop) = (Action, IsActionLoop);
-		else if ( speed < 8 ) name = Animatronic.Idle;
+		else if ( speed < 8 )
+		{
+			name = Animatronic.Idle;
+			// Some have nothing to do while they wait, and only sway in the middle of a step.
+			if ( name == Animatronic.Walk ) rate = 0.15f;
+		}
 		else
 		{
-			bool isRun = speed > (Animatronic.WalkPace + Animatronic.RunPace) / 2;
+			// Halfway in how many times faster it is, as some walk very slowly.
+			bool isRun = speed > MathF.Sqrt( Animatronic.WalkPace * Animatronic.RunSpeed );
 			name = (isRun ? Animatronic.Run : Animatronic.Walk) ?? Animatronic.Idle;
 			if ( name != Animatronic.Idle ) rate = Math.Clamp( speed / (isRun ? Animatronic.RunPace : Animatronic.WalkPace), 0.5f, 2 );
 			if ( velocity.Dot( WorldRotation.Forward ) < -speed * 0.5f ) rate = -rate;

@@ -11,6 +11,8 @@ internal static class CharacterBones
 	static readonly Dictionary<string, string> middle = new()
 	{
 		["root"] = "pelvis",
+		["hips"] = "pelvis",
+		["hip"] = "pelvis",
 		["pelvis"] = "pelvis",
 		["neck"] = "neck_0",
 		["neck_01"] = "neck_0",
@@ -21,6 +23,7 @@ internal static class CharacterBones
 	static readonly Dictionary<string, string> sides = new()
 	{
 		["clavicle"] = "clavicle",
+		["clav"] = "clavicle",
 		["shoulder"] = "arm_upper",
 		["arm"] = "arm_upper",
 		["upperarm"] = "arm_upper",
@@ -30,6 +33,8 @@ internal static class CharacterBones
 		["hand"] = "hand",
 		["prop"] = "hold",
 		["upperleg"] = "leg_upper",
+		["upleg"] = "leg_upper",
+		["hip"] = "leg_upper",
 		["thigh"] = "leg_upper",
 		["knee"] = "leg_lower",
 		["calf"] = "leg_lower",
@@ -37,11 +42,21 @@ internal static class CharacterBones
 		["foot"] = "ankle",
 		["toe"] = "ball",
 		["ball"] = "ball",
-		["eye"] = "eye"
+		["eye"] = "eye",
+		// Ballora's limbs only have numbers.
+		["arm_01"] = "arm_upper",
+		["arm_02"] = "arm_lower",
+		["arm_03"] = "hand",
+		["leg_01"] = "leg_upper",
+		["leg_02"] = "leg_lower",
+		["leg_03"] = "ankle"
 	};
 
+	/// <summary>What the head is called. Some only have a mask, or a head that's the end of the neck.</summary>
+	static readonly string[] heads = ["head", "mask", "neck_02", "neck"];
+
 	/// <summary>Spiders have several pairs of arms. The front ones are their hands.</summary>
-	static readonly Regex extras = new( @"_jnt\d*$|^(scaled|quickrigcharacter|front)_", RegexOptions.IgnoreCase );
+	static readonly Regex extras = new( @"_(jnt\d*|bn)$|^(scaled|quickrigcharacter|front)_", RegexOptions.IgnoreCase );
 	static readonly Regex mark = new( @"^([lr])_(?=.)|_([lr])$|^(left|right)(?=.)" );
 	static readonly Regex spine = new( @"^spine_?\d*$" );
 
@@ -54,7 +69,8 @@ internal static class CharacterBones
 		var name = extras.Replace( extras.Replace( bone, "" ), "" ).ToLowerInvariant();
 		var match = mark.Match( name );
 		if ( !match.Success ) return (name, "");
-		return (mark.Replace( name, "", 1 ), match.Value.Trim( '_' )[..1].ToUpperInvariant());
+		// It can be on both ends.
+		return (mark.Replace( mark.Replace( name, "", 1 ), "", 1 ), match.Value.Trim( '_' )[..1].ToUpperInvariant());
 	}
 
 	/// <param name="parents">The numbers of the bones that each one hangs from.</param>
@@ -63,7 +79,8 @@ internal static class CharacterBones
 		var parts = bones.Select( Split ).ToArray();
 		string[] names = [.. bones];
 		// Props can have a root and a head too.
-		if ( !parts.Any( p => p.Name is "wrist" or "hand" && p.Side != "" ) ) return names;
+		if ( !parts.Any( p => p.Name is "wrist" or "hand" or "arm_03" && p.Side != "" ) && !(parts.Any( p => p.Name == "hips" ) && heads.Any( h => parts.Any( p => p.Name == h ) )) ) return names;
+		string top = Array.Find( heads, h => parts.Any( p => p.Name == h ) );
 
 		var spines = Enumerable.Range( 0, bones.Length ).Where( i => spine.IsMatch( parts[i].Name ) ).ToArray();
 		var taken = new HashSet<string>( bones, StringComparer.OrdinalIgnoreCase );
@@ -92,7 +109,7 @@ internal static class CharacterBones
 				int joint = match.Groups[2].Success ? match.Groups[2].Value[0] - 'a' : match.Groups[3].Success ? match.Groups[3].Value[0] - '1' : 2;
 				return $"finger_{(match.Groups[1].Success ? match.Groups[1] : match.Groups[4]).Value}_{joint}_{side}";
 			}
-			if ( side == "" ) return middle.GetValueOrDefault( name );
+			if ( side == "" ) return name == top ? "head" : middle.GetValueOrDefault( name );
 			return sides.TryGetValue( name, out var known ) ? $"{known}_{side}" : null;
 		}
 	}
