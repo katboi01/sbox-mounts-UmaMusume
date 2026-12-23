@@ -6,7 +6,7 @@ Uma Musume downloads its assets after it is installed: launch it and finish the 
 
 | Feature | State | Notes |
 | --- | --- | --- |
-| Characters | ✅ | Models with toon materials, muddy skin, face, eye and finger posing, ragdolls, hitboxes. NPCs that can hold weapons |
+| Characters | ✅ | Models with toon materials, wet and muddy skins, face, eye and finger posing, ragdolls, hitboxes. NPCs that can hold weapons |
 | Physics | ⚠️ | Hair, skirt, tail and bust spring bones. No wind or world collision. `uma.spring_bones 0` turns it off |
 | Maps | ⚠️ | Racecourses with the game's seasons, weather and times of day, set in Server Settings |
 | Props | ⚠️ | Most props are available, props are rigged automatically |
@@ -22,27 +22,42 @@ To update, delete the old `mounts\UmaMusume` folder first. To uninstall, delete 
 
 ### Building the mount
 
-1. Get the engine, which has the compiler: clone [sbox-public](https://github.com/Facepunch/sbox-public) and run its `Setup.bat` (needs Git and the .NET 11 SDK). This builds `ProjectBuild`, `ShaderCompiler` and `contentworker` into `game/bin/managed/`.
-2. Open PowerShell in the root of this repo and set your paths: replace the two placeholders with your own folders.
+The Steam version of s&box comes with everything needed, you don't have to download sbox-public.
+
+1. Open PowerShell in the root of this repo and set your paths: replace the placeholder with your own folder.
 
 ```powershell
-$SboxPublic = "<path to sbox-public>"            # your engine checkout, for example C:\Code\sbox-public
-$SboxMounts = "<path to s&box>\mounts"           # Steam's s&box folder, for example C:\Program Files (x86)\Steam\steamapps\common\sbox\mounts
+$Sbox = "<path to s&box>"                        # Steam's s&box folder, for example C:\Program Files (x86)\Steam\steamapps\common\sbox
 $Repo = (Get-Location).Path                      # this repo
+$Out = "$Repo\Release\UmaMusume"                 # the built mount
 ```
 
-3. Build it, in the same PowerShell window. Each build replaces the `UmaMusume` folder it writes.
-
-To build into the Steam copy of s&box, `$SboxMounts\UmaMusume`:
+2. Build it, in the same PowerShell window. This compiles the shaders and the code, and puts both in `Release\UmaMusume`. The first build takes a few minutes, later ones only recompile shaders that changed. The compilers have to be started from the s&box folder.
 
 ```powershell
-Push-Location $SboxPublic; dotnet run --project engine\Tools\SboxBuild\SboxBuild.csproj -- build-mount --project "$Repo\UmaMusume\.sbproj" --out "$SboxMounts"; Pop-Location
+Push-Location $Sbox
+if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
+.\bin\managed\ShaderCompiler.exe -slang -assets "$Repo\UmaMusume"
+.\bin\managed\ProjectBuild.exe --project "$Repo\UmaMusume\.sbproj" --out "$Out"
+robocopy "$Repo\UmaMusume\Assets" "$Out\Assets" *_c /S /NJH /NJS
+Pop-Location
 ```
 
-As a release, `Release\UmaMusume.zip` in this repo:
+`Release\UmaMusume` should now have `package.local.umamusume.dll` and two `.shader_c` files in `Assets\shaders\unity`. If a shader is missing, the shader compiler crashed: run the build again.
+
+3. Use the build.
+
+To install it into the Steam copy of s&box, with the game closed:
 
 ```powershell
-Push-Location $SboxPublic; dotnet run --project engine\Tools\SboxBuild\SboxBuild.csproj -- build-mount --project "$Repo\UmaMusume\.sbproj" --out "$Repo\Release"; if ($?) { Compress-Archive -Path "$Repo\Release\UmaMusume" -DestinationPath "$Repo\Release\UmaMusume.zip" -Force }; Pop-Location
+if (Test-Path "$Sbox\mounts\UmaMusume") { Remove-Item "$Sbox\mounts\UmaMusume" -Recurse -Force }
+Copy-Item $Out "$Sbox\mounts\UmaMusume" -Recurse
+```
+
+To pack it as a release, `Release\UmaMusume.zip` in this repo:
+
+```powershell
+Compress-Archive -Path $Out -DestinationPath "$Repo\Release\UmaMusume.zip" -Force
 ```
 
 # sbox-mounts

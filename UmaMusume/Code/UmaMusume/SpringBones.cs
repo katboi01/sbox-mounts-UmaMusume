@@ -71,8 +71,8 @@ public sealed class UmaSpringBones : Component
 
 		Array.Clear( posed );
 		Array.Clear( modelKnown );
-		basis = Renderer.WorldTransform.WithScale( 1 );
 		float scale = Renderer.WorldScale.x;
+		basis = Renderer.WorldTransform.WithScale( scale );
 
 		// A copy bone-merged onto another body of the same model, like an overlay layer, takes that body's swing this
 		// frame instead of swinging on its own: merging alone would put it a frame behind.
@@ -90,10 +90,10 @@ public sealed class UmaSpringBones : Component
 			return;
 		}
 
-		if ( !initialized ) Reset( scale );
+		if ( !initialized ) Reset();
 
 		var hip = rig.Hip >= 0 ? Read( rig.Hip ).Position : WorldPosition;
-		if ( (hip - lastHip).Length > Teleport * scale ) Reset( scale );
+		if ( (hip - lastHip).Length > Teleport * scale ) Reset();
 
 		accumulated = Math.Min( accumulated + delta, Step * MaxSteps );
 		int steps = 0;
@@ -113,7 +113,7 @@ public sealed class UmaSpringBones : Component
 			// Parts can be hidden by scaling their bones to nothing: their chains stay hidden with them.
 			if ( Hidden( chain[0].Parent ) ) continue;
 			var panel = rig.Panels[c];
-			for ( int s = 0; s < steps; s++ ) Solve( chain, state, scale, moveRate, panel );
+			for ( int s = 0; s < steps; s++ ) Solve( chain, state, moveRate, panel );
 			if ( steps == 0 ) Follow( chain, state );
 			Write( chain, state );
 		}
@@ -121,7 +121,7 @@ public sealed class UmaSpringBones : Component
 		foreach ( var follower in rig.Followers )
 		{
 			if ( !posed[follower.Parent] ) continue;
-			Set( follower.Bone, pose[follower.Parent].ToWorld( follower.Local.WithScale( 1 ) ).WithScale( 1 ) );
+			Set( follower.Bone, pose[follower.Parent].ToWorld( follower.Local.WithScale( 1 ) ) );
 		}
 
 	}
@@ -136,7 +136,7 @@ public sealed class UmaSpringBones : Component
 		return 0;
 	}
 
-	void Reset( float scale )
+	void Reset()
 	{
 		states = new State[rig.Chains.Count][];
 		for ( int c = 0; c < rig.Chains.Count; c++ )
@@ -144,7 +144,8 @@ public sealed class UmaSpringBones : Component
 			var chain = rig.Chains[c];
 			var state = states[c] = new State[chain.Length];
 			var parent = Read( chain[0].Parent );
-			var self = parent.PointToWorld( chain[0].InitOffset * scale );
+			float scale = parent.Scale.x;
+			var self = parent.PointToWorld( chain[0].InitOffset );
 			var rotation = parent.Rotation;
 			for ( int i = 0; i < chain.Length; i++ )
 			{
@@ -161,11 +162,13 @@ public sealed class UmaSpringBones : Component
 	}
 
 	/// <summary>One 60 Hz step of a chain, as CySpringSolver.SolveChain and SolveBone do it.</summary>
-	void Solve( SpringRig.Link[] chain, State[] state, float scale, float moveRate, SpringRig.Panel panel )
+	void Solve( SpringRig.Link[] chain, State[] state, float moveRate, SpringRig.Panel panel )
 	{
 		var parent = Read( chain[0].Parent );
 		var parentRotation = parent.Rotation;
-		var self = parent.PointToWorld( chain[0].InitOffset * scale );
+		// The chain is as big as the bone it hangs from, which may be scaled apart from the rest of the body.
+		float scale = parent.Scale.x;
+		var self = parent.PointToWorld( chain[0].InitOffset );
 		float units = Meters * scale;
 		bool kneePlane = panel is not null && KneePlane( chain, panel, parentRotation, self, scale, out kneeNormal );
 		var kneeOrigin = self;
@@ -257,7 +260,8 @@ public sealed class UmaSpringBones : Component
 		void Joint( int bone, float radius )
 		{
 			if ( bone < 0 || Hidden( bone ) ) return;
-			EvaluateJoint( ref evaluation, up, axis, origin, child, Unity( Read( bone ).Position ), radius * scale, legs.InfluenceAngle, legs.InfluenceMaxAngle, center );
+			var joint = Read( bone );
+			EvaluateJoint( ref evaluation, up, axis, origin, child, Unity( joint.Position ), radius * joint.Scale.x, legs.InfluenceAngle, legs.InfluenceMaxAngle, center );
 		}
 		if ( panel.Left ) { Joint( legs.KneeL, legs.KneeRadius ); Joint( legs.AnkleL, legs.AnkleRadius ); }
 		if ( panel.Right ) { Joint( legs.KneeR, legs.KneeRadius ); Joint( legs.AnkleR, legs.AnkleRadius ); }
@@ -331,7 +335,7 @@ public sealed class UmaSpringBones : Component
 	void Follow( SpringRig.Link[] chain, State[] state )
 	{
 		var parent = Read( chain[0].Parent );
-		var self = parent.PointToWorld( chain[0].InitOffset * Renderer.WorldScale.x );
+		var self = parent.PointToWorld( chain[0].InitOffset );
 		var shift = self - state[0].Self;
 		for ( int i = 0; i < chain.Length; i++ )
 		{
@@ -343,8 +347,9 @@ public sealed class UmaSpringBones : Component
 
 	void Write( SpringRig.Link[] chain, State[] state )
 	{
+		float scale = Read( chain[0].Parent ).Scale.x;
 		for ( int i = 0; i < chain.Length; i++ )
-			Set( chain[i].Bone, new Transform( state[i].Self, state[i].Final ) );
+			Set( chain[i].Bone, new Transform( state[i].Self, state[i].Final, scale ) );
 	}
 
 	/// <summary>Pushes the tip out of (or for an inner sphere, back into) each of the bone's colliders.</summary>
@@ -353,32 +358,34 @@ public sealed class UmaSpringBones : Component
 		foreach ( var index in link.Colliders )
 		{
 			var c = rig.Colliders[index];
-			float r = (c.Radius + link.CollisionRadius) * scale;
+			float linkRadius = link.CollisionRadius * scale;
 			if ( c.Type == 3 )
 			{
 				var normal = basis.Rotation * c.Normal;
 				var origin = basis.PointToWorld( c.Normal * c.Distance );
 				float d = Vector3.Dot( p - origin, normal );
-				if ( d <= link.CollisionRadius * scale )
-					p = self + (p + normal * (link.CollisionRadius * scale - d) - self).Normal * length;
+				if ( d <= linkRadius )
+					p = self + (p + normal * (linkRadius - d) - self).Normal * length;
 				continue;
 			}
 
 			var bone = Read( c.Bone );
-			var a = bone.PointToWorld( c.A * scale );
+			float colliderRadius = c.Radius * bone.Scale.x;
+			float r = colliderRadius + linkRadius;
+			var a = bone.PointToWorld( c.A );
 			if ( c.Type == 0 )
 			{
 				var offset = p - a;
 				float distance = offset.Length;
 				if ( !c.Inner && distance <= r && distance > 0 )
 					p = self + (a + offset / distance * r - self).Normal * length;
-				else if ( c.Inner && distance >= (c.Radius - link.CollisionRadius) * scale && distance > 0 )
-					p = self + (a + offset / distance * (c.Radius - link.CollisionRadius) * scale - self).Normal * length;
+				else if ( c.Inner && distance >= (colliderRadius - linkRadius) && distance > 0 )
+					p = self + (a + offset / distance * (colliderRadius - linkRadius) - self).Normal * length;
 				continue;
 			}
 
 			// Capsule: out from the nearest point on its segment, or off an end cap.
-			var b = bone.PointToWorld( c.B * scale );
+			var b = bone.PointToWorld( c.B );
 			var ab = b - a;
 			float abLength = ab.Length;
 			if ( abLength <= 0 ) continue;
@@ -482,11 +489,12 @@ public sealed class UmaSpringBones : Component
 		e2 = r2 * 180 / MathF.PI;
 	}
 
-	/// <summary>A bone's world transform this frame: one this component already placed, or the animated one.</summary>
+	/// <summary>A bone's world transform this frame, with its scale: one this component already placed, or the animated one.</summary>
 	Transform Read( int bone )
 	{
 		if ( posed[bone] ) return pose[bone];
-		return basis.ToWorld( ModelSpace( bone ) );
+		var local = ModelSpace( bone );
+		return basis.ToWorld( local.WithScale( modelScale[bone] ) );
 	}
 
 	/// <summary>
