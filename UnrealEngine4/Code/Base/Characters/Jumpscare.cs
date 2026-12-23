@@ -14,6 +14,18 @@ public sealed class Jumpscare : Component
 	/// <summary>How far the light is behind the camera.</summary>
 	const float LightDistance = 21;
 
+	/// <summary>Where the camera can be above the ground that the victim stood on.</summary>
+	const float LowestView = 30, LowestFace = 36, HighestFace = 80, FarthestStart = 110;
+
+	/// <summary>The ground where the victim stood.</summary>
+	Vector3 ground;
+
+	/// <summary>Where the clip plays to have its camera where the victim was.</summary>
+	Vector3? shift;
+
+	/// <summary>How high the face is on the character as it stands.</summary>
+	float faceHeight;
+
 	SkinnedModelRenderer renderer;
 
 	/// <summary>Whoever did it, who would be there twice.</summary>
@@ -31,7 +43,7 @@ public sealed class Jumpscare : Component
 	SoundHandle sound;
 	TimeSince start = 0;
 
-	internal static void Show( Scene scene, Animatronic animatronic, Model model, Transform place, List<string> sounds, SkinnedModelRenderer killer )
+	internal static void Show( Scene scene, Animatronic animatronic, Model model, Transform place, Vector3 victim, List<string> sounds, SkinnedModelRenderer killer )
 	{
 		if ( Application.IsHeadless || animatronic is null || model is null ) return;
 		foreach ( var old in scene.GetAllComponents<Jumpscare>().ToArray() ) old.GameObject.Destroy();
@@ -42,6 +54,8 @@ public sealed class Jumpscare : Component
 		var scare = root.AddComponent<Jumpscare>();
 		scare.animatronic = animatronic;
 		scare.killer = killer;
+		scare.ground = victim;
+		scare.faceHeight = Math.Clamp( Animatronic.Eyes( model ).z, LowestFace, HighestFace );
 		if ( killer.IsValid() ) killer.RenderOptions.Game = false;
 		scare.renderer = body.AddComponent<SkinnedModelRenderer>();
 		scare.renderer.Model = model;
@@ -90,7 +104,7 @@ public sealed class Jumpscare : Component
 	protected override void OnPreRender()
 	{
 		Place();
-		if ( frames++ == 2 ) camera.Enabled = true;
+		if ( frames++ == 4 ) camera.Enabled = true;
 	}
 
 	protected override void OnDestroy()
@@ -100,22 +114,40 @@ public sealed class Jumpscare : Component
 
 	void Place()
 	{
-		if ( !renderer.IsValid() || !camera.IsValid() ) return;
+		if ( !renderer.IsValid() || !camera.IsValid() || renderer.SceneModel is null ) return;
 		Transform view;
-		if ( animatronic.Face is null && animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) ) view = bone.WithRotation( bone.Rotation * Turn( Animatronic.Camera ) );
+		if ( animatronic.Face is null && animatronic.Jumpscare is not null && FindCamera( renderer, out var bone ) )
+		{
+			// The camera starts where the victim was, and never goes into the ground.
+			var clip = bone.Position - renderer.WorldPosition;
+			shift ??= (ground - clip).WithZ( ground.z );
+			shift += Vector3.Up * Math.Max( ground.z + LowestView - clip.z - shift.Value.z, 0 );
+			Move( shift.Value );
+			view = new( shift.Value + clip, bone.Rotation * Turn( Animatronic.Camera ) );
+		}
 		else
 		{
-			// They jump right at the camera, which stays in front of where the face is now.
-			float distance = MathX.Lerp( 110, nearest, Math.Clamp( start / LungeTime, 0, 1 ) );
+			// They come right at the camera, which stays where the victim was. In many clips they jump up from far below the ground, so the
+			// character is brought in front of it.
+			float distance = MathX.Lerp( FarthestStart, nearest, Math.Clamp( start / LungeTime, 0, 1 ) );
 			var body = renderer.WorldTransform;
 			var face = renderer.TryGetBoneTransform( animatronic.Face ?? "head", out var head ) ? head.PointToWorld( eyes ) : body.PointToWorld( eyes );
 			var forward = body.Rotation.Forward;
-			view = new( face + forward * distance, Rotation.LookAt( -forward ) );
+			view = new( ground + Vector3.Up * faceHeight, Rotation.LookAt( -forward ) );
+			Move( body.Position + view.Position - forward * distance - face );
 		}
 		// The game shakes the camera all along.
 		float time = Time.Now * 2 * MathF.PI / 0.15f;
 		view.Rotation *= Rotation.From( MathF.Sin( time ) * 0.5f, MathF.Sin( time * 0.7f + 1 ) * 0.5f, MathF.Sin( time * 1.3f + 2 ) * 0.7f );
 		camera.WorldTransform = view.WithScale( 1 );
+	}
+
+	/// <summary>The pose of this frame is done already, so what's drawn has to move as well.</summary>
+	void Move( Vector3 position )
+	{
+		renderer.WorldPosition = position;
+		renderer.SceneModel.Transform = renderer.WorldTransform;
+		renderer.SceneModel.Update( 0 );
 	}
 
 	static (Vector3 Middle, float Distance) FaceOf( Model model, string face )

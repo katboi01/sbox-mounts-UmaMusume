@@ -102,6 +102,24 @@ internal static class Geometry
 		}
 	}
 
+	/// <summary>Whether two turned boxes touch each other, which they do unless there's a direction in which one is past the other.</summary>
+	public static bool Overlap( BBox first, Transform firstPlace, BBox second, Transform secondPlace )
+	{
+		Vector3[] a = Axes( firstPlace ), b = Axes( secondPlace );
+		var between = secondPlace.PointToWorld( second.Center ) - firstPlace.PointToWorld( first.Center );
+		Vector3 sizeA = first.Size / 2, sizeB = second.Size / 2;
+		foreach ( var axis in a.Concat( b ).Concat( a.SelectMany( x => b.Select( y => x.Cross( y ) ) ) ) )
+		{
+			if ( axis.Length < 0.01f ) continue;
+			var way = axis.Normal;
+			if ( Math.Abs( between.Dot( way ) ) > Reach( a, sizeA, way ) + Reach( b, sizeB, way ) ) return false;
+		}
+		return true;
+
+		static Vector3[] Axes( Transform place ) => [place.Rotation.Forward, place.Rotation.Left, place.Rotation.Up];
+		static float Reach( Vector3[] axes, Vector3 size, Vector3 way ) => Math.Abs( axes[0].Dot( way ) ) * size.x + Math.Abs( axes[1].Dot( way ) ) * size.y + Math.Abs( axes[2].Dot( way ) ) * size.z;
+	}
+
 	/// <summary>Adds the same shapes to what weapons hit.</summary>
 	public static void AddHitboxes( HitboxSetBuilder set, string bone, string[] tags, CollisionShapes shapes, Transform transform )
 	{

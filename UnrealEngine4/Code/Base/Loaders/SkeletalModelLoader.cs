@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Numerics;
 using UnrealEngine4.Formats;
 
@@ -204,6 +205,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		}
 
 		float rate = data.Frames > 1 && data.Length > 0 ? (data.Frames - 1) / data.Length : 30;
+		if ( data.Speed != 0 ) rate *= Math.Abs( data.Speed );
 		var animation = borrowed is null ? builder.AddAnimation( AnimationName( name ), rate ).WithLooping( true ) : null;
 		var staging = Host.StagingOf( name );
 		var staged = staging is null ? null : builder.AddAnimation( AnimationName( name ) + InPlace, rate ).WithLooping( true );
@@ -234,6 +236,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 
 		Transform[] Pose( int f )
 		{
+			if ( data.Speed < 0 ) f = data.Frames - 1 - f;
 			var poses = new Transform[bones.Length];
 			var other = borrowed?.At( data, f );
 			for ( int i = 0; i < bones.Length; i++ )
@@ -382,6 +385,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 
 		int BoneOf( string source ) => Array.FindIndex( bones, b => b.Source.Equals( source, StringComparison.OrdinalIgnoreCase ) );
 		var attached = new HashSet<int>();
+		var joined = new HashSet<(int, int)>();
 		foreach ( var reference in properties.Array<ObjectRef>( "ConstraintSetup" ) )
 		{
 			if ( reference.Export < 0 ) continue;
@@ -395,6 +399,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 				|| !limits.TryJoin( builder, child, parent, childBone, HostOf( parentBone ), anchor, b => bodies.ContainsKey( bones[b].Source ) ) )
 				AddJoint( builder, constraint, child, parent, bones[HostOf( parentBone )].Pose.ToLocal( bones[parentBone].Pose ) );
 			attached.Add( child );
+			joined.Add( (Math.Min( child, parent ), Math.Max( child, parent )) );
 			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
 			Reach( child, Space.Position( constraint.Get<Vector3>( "Pos1" ) ) );
 			Reach( parent, bones[HostOf( parentBone )].Pose.PointToLocal( bones[parentBone].Pose.PointToWorld( Space.Position( constraint.Get<Vector3>( "Pos2" ) ) ) ) );
@@ -410,6 +415,7 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 			int parent = bodies[bones[above].Source];
 			var place = bones[above].Pose.ToLocal( bone.Pose );
 			builder.AddFixedJoint( child, parent, Transform.Zero, place );
+			joined.Add( (Math.Min( child, parent ), Math.Max( child, parent )) );
 			parts[parent] = parts[parent] with { Carried = parts[parent].Carried + parts[child].Mass };
 			Reach( child, Vector3.Zero );
 			Reach( parent, place.Position );
@@ -429,14 +435,30 @@ internal sealed class SkeletalModelLoader( string package, int export ) : Resour
 		void Reach( int body, Vector3 joint ) => parts[body] = parts[body] with { Reach = Math.Max( parts[body].Reach, joint.Distance( parts[body].Bounds.Center ) ) };
 
 		// Eyes and jaws are inside of heads, so many parts aren't meant to push each other away.
+		var apart = new HashSet<(int, int)>();
 		for ( int count = reader.Count( 12 ); count > 0; count-- )
 		{
 			int first = reader.Int32(), second = reader.Int32();
 			bool collides = reader.Bool();
 			if ( collides || first < 0 || second < 0 || first >= order.Length || second >= order.Length ) continue;
-			if ( order[first] >= 0 && order[second] >= 0 && order[first] != order[second] ) builder.AddCollisionExclusion( order[first], order[second] );
+			if ( order[first] >= 0 && order[second] >= 0 && order[first] != order[second] )
+				apart.Add( (Math.Min( order[first], order[second] ), Math.Max( order[first], order[second] )) );
 		}
+		// Some games leave that out altogether, and limbs would end up inside of the body.
+		bool isAll = limits.IsCharacter && apart.Count > parts.Count * (parts.Count - 1) / 2 * 0.9f;
+		var places = new Bone[parts.Count];
+		foreach ( var (source, body) in bodies )
+			if ( !merged.ContainsKey( source ) ) places[body] = bones[BoneOf( source )];
+		foreach ( var (first, second) in apart )
+			if ( !isAll || !IsSolid( first ) || !IsSolid( second ) || joined.Contains( (first, second) )
+				|| Geometry.Overlap( parts[first].Bounds, places[first].Pose, parts[second].Bounds, places[second].Pose ) )
+				builder.AddCollisionExclusion( first, second );
+
+		bool IsSolid( int body ) => solid.IsMatch( places[body].Name );
 	}
+
+	/// <summary>The parts that hold a character up, without hair, ears and clothes.</summary>
+	static readonly Regex solid = new( @"^(pelvis|spine|neck_0|head|arm_|hand_|leg_|ankle_|ball_)" );
 
 	static void AddJoint( ModelBuilder builder, PropertyBag constraint, int child, int parent, Transform parentPlace )
 	{

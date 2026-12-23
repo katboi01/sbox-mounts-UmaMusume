@@ -51,7 +51,7 @@ public sealed partial class Mount
 			{ IsChild = true, Radius = 11 },
 		new( "ruined_freddy", "Prototype Freddy", Added + "DLC_Freddy/SK_DLC_Freddy", "A_DLC_Freddy_Idle", "A_DLC_Freddy_Walk", 60, "A_DLC_Freddy_Walk_Fast", 121, "A_DLC_FreddyJumpscareFrontA_Freddy" )
 			{ Face = "spine_2", RunSpeed = 200, Stun = "Freddy_Corrupted_Stun_Loop", Footsteps = "Freddy", JumpscareSound = "Play_sfx_rn_Freddy_headless_jumpscare", Health = 500 },
-		new( "ruined_chica", "Ruined Chica", Chars + "DLC_Chars/DLC_Chica/SK_DLC_Chica", "A_DLC_Chica_Idle", "A_DLC_Chica_Walk_Fast", 58, "ShatteredChica_Run", 229, "A_DLC_ChicaJumpScareFrontA_Chica" )
+		new( "ruined_chica", "Ruined Chica", Chars + "DLC_Chars/DLC_Chica/SK_DLC_Chica", "A_DLC_Chica_Idle", "A_DLC_Chica_Walk_Fast", 70, "ShatteredChica_Run", 229, "A_DLC_ChicaJumpScareFrontA_Chica" )
 			{ Face = "head", Stun = "Shattered_Chica_Stun_Loop", Footsteps = "Chica", JumpscareSound = "Play_sfx_kitchen_jumpScare_ruined_Chica" },
 		new( "ruined_monty", "Ruined Monty", Chars + "DLC_Chars/DLC_Monty/SK_Monty_DLC", "A_DLC_Monty_Idle", "ShatteredMonty_Crawl", 70, "ShatteredMonty_Crawl_Fast", 180, "A_DLC_Monty_Jumpscare" )
 			{ Stun = "Shattered_Monty_Stun_Loop", JumpscareSound = "Play_sfx_rn_Monty_jumpscare", Damage = 45, Radius = 20 },

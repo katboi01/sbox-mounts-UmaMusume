@@ -291,7 +291,7 @@ public sealed class AnimatronicNpc : BaseNpc, Component.IPressable, Component.ID
 	{
 		var direction = (victim - WorldPosition).WithZ( 0 );
 		var place = new Transform( WorldPosition, Rotation.LookAt( direction.Length > 1 ? direction : WorldRotation.Forward ) );
-		Jumpscare.Show( Scene, Animatronic, Renderer.Model, place, ScareSounds, Renderer );
+		Jumpscare.Show( Scene, Animatronic, Renderer.Model, place, victim, ScareSounds, Renderer );
 	}
 
 	// ---- What everyone sees ----

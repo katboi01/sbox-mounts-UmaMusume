@@ -44,6 +44,9 @@ internal sealed class AnimationData
 
 	public int Frames { get; private init; }
 	public float Length { get; private init; }
+
+	/// <summary>How fast the game plays it. It runs from its end to its start if it's negative.</summary>
+	public float Speed { get; private init; }
 	public bool IsAdditive { get; private init; }
 
 	/// <summary>The character that this was made with, or null if it was the skeleton itself.</summary>
@@ -111,6 +114,7 @@ internal sealed class AnimationData
 		{
 			Frames = frames,
 			Length = properties.Get<float>( "SequenceLength" ),
+			Speed = properties.Get( "RateScale", 1f ),
 			IsAdditive = properties.Get( "AdditiveAnimType", "AAT_None" ) != "AAT_None",
 			Source = properties.Get<string>( "RetargetSource" ),
 			Tracks = tracks

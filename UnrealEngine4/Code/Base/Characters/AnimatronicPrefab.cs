@@ -33,6 +33,8 @@ internal sealed class AnimatronicPrefab( Animatronic animatronic, bool isEnemy )
 			var renderer = body.AddComponent<SkinnedModelRenderer>();
 			renderer.Model = model;
 			renderer.UseAnimGraph = false;
+			// Hitboxes are on these, so that decals and whatever else sticks to a limb goes along with it.
+			renderer.CreateBoneObjects = true;
 			body.AddComponent<ModelHitboxes>().Renderer = renderer;
 
 			var npc = root.AddComponent<AnimatronicNpc>();
