@@ -1,3 +1,66 @@
+# Kemono Friends 3 mount
+
+An s&box mount for Kemono Friends 3 (けものフレンズ３, ident `kemonofriends3`), based on KemonoModelBrowser. It is its own s&box project in [`KemonoFriends3/`](KemonoFriends3/).
+
+The game isn't on Steam, so the mount can't find it by itself: you link the assets folder the game downloaded into the mount's folder. Nothing from the game is stored in this repo. Only characters, stages and furniture whose files are in your assets folder show up.
+
+| Feature | State | Notes |
+| --- | --- | --- |
+| Friends | ✅ | Models with ears and tails, toon materials and outlines, the game's animations, face, eye and finger posing, ragdolls, hitboxes. NPCs that can hold weapons |
+| Physics | ⚠️ | Hair, skirt, ear and tail spring bones. No collision with the body. `kf3.spring_bones 0` turns it off |
+| Celliens | ⚠️ | Models with animations and ragdolls. No NPCs |
+| Maps | ✅ | Stages with the skies and times of day the game has for them |
+| Props | ✅ | Room furniture, as models |
+| Sounds | ❌ | |
+
+### Installing a release
+
+1. Extract `KemonoFriends3.zip` into the `mounts` folder of s&box, so that you get `sbox\mounts\KemonoFriends3\package.local.kemonofriends3.dll`.
+2. Link the game's assets folder to `GameAssets` in the mount's folder, and its cache, which has the characters' names, to `GameCache`. In PowerShell, with your own s&box folder:
+
+```powershell
+$Sbox = "<path to s&box>"                        # Steam's s&box folder, for example C:\Program Files (x86)\Steam\steamapps\common\sbox
+$Assets = "$env:USERPROFILE\AppData\LocalLow\Appirits\けもフレ３\StreamingAssets\assets"
+$Cache = "$env:LOCALAPPDATA\Temp\Appirits\けもフレ３"
+New-Item -ItemType Junction -Path "$Sbox\mounts\KemonoFriends3\GameAssets" -Target $Assets
+New-Item -ItemType Junction -Path "$Sbox\mounts\KemonoFriends3\GameCache" -Target $Cache
+```
+
+`GameAssets` should open to the game's files, such as `ch_0002_a.prefab`, and `GameCache` to files such as `CHARA_DATA.d`. The mount only reads them.
+
+The mount works without the cache, but newer Friends then go by their numbers. The cache is in Windows' temporary files: if a clean-up empties it, start the game once to get it back.
+
+3. Start s&box and enable the **Kemono Friends 3** mount. If it says the link is missing, fix it and restart s&box.
+
+To update, extract the new release over the old one. **To uninstall, remove the links first**, then delete `mounts\KemonoFriends3`: some tools delete what is in a linked folder along with the link. This removes the links and leaves the game's files alone:
+
+```powershell
+cmd /c rmdir "$Sbox\mounts\KemonoFriends3\GameAssets"
+cmd /c rmdir "$Sbox\mounts\KemonoFriends3\GameCache"
+```
+
+### Building the mount
+
+The Steam version of s&box comes with everything needed, you don't have to download sbox-public. Open PowerShell in the root of this repo and replace the placeholder with your own s&box folder. The compilers have to be started from the s&box folder:
+
+```powershell
+$Sbox = "<path to s&box>"
+$Repo = (Get-Location).Path
+$Out = "$Repo\Release\KemonoFriends3"
+Push-Location $Sbox
+if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
+.\bin\managed\ShaderCompiler.exe -slang -assets "$Repo\KemonoFriends3"
+.\bin\managed\ProjectBuild.exe --project "$Repo\KemonoFriends3\.sbproj" --out "$Out"
+robocopy "$Repo\KemonoFriends3\Assets" "$Out\Assets" *_c /S /NJH /NJS
+Pop-Location
+```
+
+`Release\KemonoFriends3` should now have `package.local.kemonofriends3.dll` and two `.shader_c` files in `Assets\shaders\kemono`. To install it, with the game closed, copy it over the old one, which keeps the links:
+
+```powershell
+robocopy $Out "$Sbox\mounts\KemonoFriends3" /E /NJH /NJS
+```
+
 # sbox-mounts
 This is the home of the game mounts included with [s&box](https://sbox.game/).
 
@@ -8,7 +71,7 @@ See the full [Mount API docs](https://sbox.game/dev/doc/game-mounts/) to learn m
 
 ## Supported games
 
-**We support 57 of the 152,290 games released on Steam. Only 152,233 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
+**We support 58 of the 152,290 games released on Steam. Only 152,232 to go.** ([SteamDB, 4 December 2026](https://steamdb.info/stats/releases/))
 
 ✅ supported · ⚠️ partial · ❌ not supported · ➖ not applicable · ❔ unverified
 
@@ -91,6 +154,7 @@ Games are ordered within each engine by the share of applicable features support
 | Game | Ident | Maps | NPCs | Weapons | Models | Anims | Sounds | Materials |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Little Kitty, Big City](https://store.steampowered.com/app/1177980) | `littlekitty` | ✅ | ✅ | ➖ | ✅ | ✅ | ⚠️ | ✅ |
+| Kemono Friends 3 (not on Steam, see [above](#kemono-friends-3-mount)) | `kemonofriends3` | ✅ | ✅ | ➖ | ✅ | ✅ | ❌ | ✅ |
 | [Rust](https://store.steampowered.com/app/252490) | `rust` | ❌ | ❌ | ❌ | ⚠️ | ❔ | ❌ | ⚠️ |
 
 ### id Tech 1 (Doom engine)

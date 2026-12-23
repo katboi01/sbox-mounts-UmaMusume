@@ -1,0 +1,22 @@
+{
+  "Title": "Kemono Friends 3",
+  "Type": "mount",
+  "Org": "local",
+  "OrgTitle": null,
+  "Ident": "kemonofriends3",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PublishUsedAssetsOnly": false,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": [ "kemonofriends3" ],
+  "IsStandaloneOnly": false,
+  "AI": {
+    "EnableMcpCommunication": true
+  },
+  "Metadata": {
+    "ParentPackage": "facepunch.sandbox",
+    "StartupScene": "scenes/sandbox.scene"
+  }
+}

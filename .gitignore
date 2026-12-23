@@ -22,3 +22,6 @@
 *.*_c
 *.los
 *.vpk
+/.vs
+
+/Release
