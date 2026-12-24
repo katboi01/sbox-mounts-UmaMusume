@@ -1,0 +1,23 @@
+{
+  "Title": "Five Nights at Freddy's",
+  "Type": "mount",
+  "Org": "local",
+  "OrgTitle": null,
+  "Ident": "fnaf",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PublishUsedAssetsOnly": false,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": [
+    "fnafvr",
+    "fnafvr2",
+    "fnafsb"
+  ],
+  "IsStandaloneOnly": false,
+  "AI": {
+    "EnableMcpCommunication": true
+  },
+  "Metadata": {}
+}

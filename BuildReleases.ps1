@@ -30,7 +30,7 @@ $ErrorActionPreference = "Stop"
 $projects = @{
 	UmaMusume = "UmaMusume"
 	KemonoFriends3 = "KemonoFriends3"
-	Fnaf = "UnrealEngine4"
+	Fnaf = "Fnaf"
 }
 
 $repo = $PSScriptRoot
