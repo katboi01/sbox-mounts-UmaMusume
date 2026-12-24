@@ -3,8 +3,8 @@ using System.Text.RegularExpressions;
 namespace KemonoUnity.KemonoFriends3;
 
 /// <summary>
-/// Kemono Friends 3. The game isn't on Steam, so there is no installation to find: its players link the folder it
-/// downloaded its assets to into this mount's own folder.
+/// Kemono Friends 3. The game isn't on Steam, so there is no installation to find: Setup.bat links the folder it
+/// downloaded its assets to into this mount's own folder. Mounts aren't allowed to read any other folder.
 /// </summary>
 public sealed class GameMount : BaseGameMount
 {
@@ -43,8 +43,8 @@ public sealed class GameMount : BaseGameMount
 		if ( source is null || !source.Names.Any( n => body.IsMatch( n ) ) )
 		{
 			var message = source is null
-				? $"Kemono Friends 3: link the game's assets folder (けもフレ３\\StreamingAssets\\assets) to {AssetsFolder.Replace( '/', '\\' )} in the s&box folder, then restart s&box. The mount's README has the command."
-				: $"Kemono Friends 3: no characters (ch_*.prefab) in {AssetsFolder.Replace( '/', '\\' )}. It has to be the game's folder named \"assets\", with its files right inside. Restart s&box once it is.";
+				? "Kemono Friends 3: run Setup.bat in mounts\\KemonoFriends3 in the s&box folder to link the game's files, then restart s&box."
+				: $"Kemono Friends 3: no characters (ch_*.prefab) in {AssetsFolder.Replace( '/', '\\' )}. Start the game to download its data, run Setup.bat in mounts\\KemonoFriends3 in the s&box folder, then restart s&box.";
 			Log.Warning( message );
 			context.AddError( message );
 			return Task.CompletedTask;
@@ -52,7 +52,7 @@ public sealed class GameMount : BaseGameMount
 
 		var names = new CharacterNames( files.DirectoryExists( CacheFolder ) ? files.CreateSubSystem( CacheFolder ) : null );
 		if ( !names.Found )
-			Log.Info( $"Kemono Friends 3: some Friends go by their numbers. Link the game's cache folder to {CacheFolder.Replace( '/', '\\' )} in the s&box folder for all the names. The mount's README has the command." );
+			Log.Info( "Kemono Friends 3: some Friends go by their numbers. For all the names, start the game once, run Setup.bat in mounts\\KemonoFriends3 in the s&box folder, then restart s&box." );
 
 		Data = new UnityData( null, source, scriptFields: true );
 		AddCharacters( context, source, names );

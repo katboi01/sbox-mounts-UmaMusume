@@ -2,7 +2,7 @@
 
 An s&box mount for Kemono Friends 3 (けものフレンズ３, ident `kemonofriends3`), based on KemonoModelBrowser. It is its own s&box project in [`KemonoFriends3/`](KemonoFriends3/).
 
-The game isn't on Steam, so the mount can't find it by itself: you link the assets folder the game downloaded into the mount's folder. Nothing from the game is stored in this repo. Only characters, stages and furniture whose files are in your assets folder show up.
+The game isn't on Steam, so the mount can't find it by itself: a setup script links the assets the game downloaded into the mount's folder. Nothing from the game is stored in this repo. Only characters, stages and furniture whose files are in your assets folder show up.
 
 | Feature | State | Notes |
 | --- | --- | --- |
@@ -16,28 +16,18 @@ The game isn't on Steam, so the mount can't find it by itself: you link the asse
 ### Installing a release
 
 1. Extract `KemonoFriends3.zip` into the `mounts` folder of s&box, so that you get `sbox\mounts\KemonoFriends3\package.local.kemonofriends3.dll`.
-2. Link the game's assets folder to `GameAssets` in the mount's folder, and its cache, which has the characters' names, to `GameCache`. In PowerShell, with your own s&box folder:
+2. Start the game once and let it download its data. Then double-click `Setup.bat` in `mounts\KemonoFriends3`. It finds the game's files in AppData and links them into the mount's folder as `GameAssets` and `GameCache`, as s&box doesn't let mounts read any other folder. Windows may warn about a downloaded file: choose **More info → Run anyway**.
+3. Start s&box and enable the **Kemono Friends 3** mount.
+
+The mount only reads the game's files. If they aren't in the usual place, open PowerShell in `mounts\KemonoFriends3` and tell it where the game's folder named `assets` is, which has files such as `ch_0002_a.prefab`:
 
 ```powershell
-$Sbox = "<path to s&box>"                        # Steam's s&box folder, for example C:\Program Files (x86)\Steam\steamapps\common\sbox
-$Assets = "$env:USERPROFILE\AppData\LocalLow\Appirits\けもフレ３\StreamingAssets\assets"
-$Cache = "$env:LOCALAPPDATA\Temp\Appirits\けもフレ３"
-New-Item -ItemType Junction -Path "$Sbox\mounts\KemonoFriends3\GameAssets" -Target $Assets
-New-Item -ItemType Junction -Path "$Sbox\mounts\KemonoFriends3\GameCache" -Target $Cache
+.\Setup.bat -Assets "<path to the assets folder>"
 ```
 
-`GameAssets` should open to the game's files, such as `ch_0002_a.prefab`, and `GameCache` to files such as `CHARA_DATA.d`. The mount only reads them.
+`GameCache` has the characters' names. The mount works without it, but newer Friends then go by their numbers. It's in Windows' temporary files: if a clean-up empties it, start the game once to get it back, and run `Setup.bat` again if the link is missing.
 
-The mount works without the cache, but newer Friends then go by their numbers. The cache is in Windows' temporary files: if a clean-up empties it, start the game once to get it back.
-
-3. Start s&box and enable the **Kemono Friends 3** mount. If it says the link is missing, fix it and restart s&box.
-
-To update, extract the new release over the old one. **To uninstall, remove the links first**, then delete `mounts\KemonoFriends3`: some tools delete what is in a linked folder along with the link. This removes the links and leaves the game's files alone:
-
-```powershell
-cmd /c rmdir "$Sbox\mounts\KemonoFriends3\GameAssets"
-cmd /c rmdir "$Sbox\mounts\KemonoFriends3\GameCache"
-```
+To update, extract the new release over the old one. **To uninstall, run `RemoveLinks.bat` first**, then delete `mounts\KemonoFriends3`: some tools delete what is in a linked folder along with the link. It leaves the game's files alone.
 
 ### Building the mount
 
@@ -52,10 +42,11 @@ if (Test-Path $Out) { Remove-Item $Out -Recurse -Force }
 .\bin\managed\ShaderCompiler.exe -slang -assets "$Repo\KemonoFriends3"
 .\bin\managed\ProjectBuild.exe --project "$Repo\KemonoFriends3\.sbproj" --out "$Out"
 robocopy "$Repo\KemonoFriends3\Assets" "$Out\Assets" *_c /S /NJH /NJS
+Copy-Item "$Repo\KemonoFriends3\*" $Out -Include *.bat, *.ps1
 Pop-Location
 ```
 
-`Release\KemonoFriends3` should now have `package.local.kemonofriends3.dll` and two `.shader_c` files in `Assets\shaders\kemono`. To install it, with the game closed, copy it over the old one, which keeps the links:
+`Release\KemonoFriends3` should now have `package.local.kemonofriends3.dll` and two `.shader_c` files in `Assets\shaders\kemono`. To install it, with the game closed, copy it over the old one, which keeps the links, and run `Setup.bat` there if it's the first time:
 
 ```powershell
 robocopy $Out "$Sbox\mounts\KemonoFriends3" /E /NJH /NJS
